@@ -140,11 +140,11 @@ def fault_clear(bit, name):
     return check
 
 
-def steer_feedback_within(target, tolerance):
+def rotation_feedback_within(target, tolerance):
     def check(s):
-        if abs(s["steer_fb"] - target) <= tolerance:
+        if abs(s["rotation_fb"] - target) <= tolerance:
             return None
-        return "steer_fb=%d has not reached %d" % (s["steer_fb"], target)
+        return "rotation_fb=%d has not reached %d" % (s["rotation_fb"], target)
     return check
 
 
@@ -168,23 +168,23 @@ def build_mission():
     auto = dict(mode=rp.MODE_AUTONOMOUS, c2_lost=False, from_autonomy=True)
     teleop = dict(mode=rp.MODE_TELEOP, c2_lost=False, from_autonomy=False)
 
-    grant_auto = dict(drive_cmd=0, steer_cmd=0, stop=True,
+    grant_auto = dict(drive_cmd=0, rotate_cmd=0, stop=True,
                      mode=rp.MODE_AUTONOMOUS, c2_lost=False, from_autonomy=False)
-    grant_teleop = dict(drive_cmd=0, steer_cmd=0, stop=True, **teleop)
+    grant_teleop = dict(drive_cmd=0, rotate_cmd=0, stop=True, **teleop)
 
 
     return [
         Step("1. start in SAFE",
-             dict(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+             dict(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                   c2_lost=False, from_autonomy=False),
              all_of(expect(mode=rp.MODE_SAFE,
                            cmd_status=rp.CMD_STATUS_STOPPED,
-                           drive_applied=0, steer_applied=0,
+                           drive_applied=0, rotate_applied=0,
                            indicator_state=rp.INDICATOR_OFF),
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("2. autonomy cannot put itself in charge",
-             dict(drive_cmd=CRUISE, steer_cmd=0, **auto),
+             dict(drive_cmd=CRUISE, rotate_cmd=0, **auto),
              expect(mode=rp.MODE_SAFE,
                     cmd_status=rp.CMD_STATUS_MODE_REFUSED,
                     drive_applied=0)),
@@ -197,38 +197,38 @@ def build_mission():
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("4. autonomy takes over",
-             dict(drive_cmd=0, steer_cmd=0, **auto),
+             dict(drive_cmd=0, rotate_cmd=0, **auto),
              all_of(expect(mode=rp.MODE_AUTONOMOUS,
                            cmd_status=rp.CMD_STATUS_APPLIED),
                     remember_enc)),
 
         Step("5. command forward movement",
-             dict(drive_cmd=CRUISE, steer_cmd=0, **auto),
+             dict(drive_cmd=CRUISE, rotate_cmd=0, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_APPLIED,
-                           drive_applied=CRUISE, steer_applied=0),
+                           drive_applied=CRUISE, rotate_applied=0),
                     moving(enc_at_launch))),
 
-        Step("6. change steering",
-             dict(drive_cmd=CRUISE, steer_cmd=TURN, **auto),
+        Step("6. turn while driving",
+             dict(drive_cmd=CRUISE, rotate_cmd=TURN, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_APPLIED,
-                           drive_applied=CRUISE, steer_applied=TURN),
-                    steer_feedback_within(TURN, 25))),
+                           drive_applied=CRUISE, rotate_applied=TURN),
+                    rotation_feedback_within(TURN, 25))),
 
         Step("7. stop",
-             dict(drive_cmd=CRUISE, steer_cmd=TURN, stop=True, **auto),
+             dict(drive_cmd=CRUISE, rotate_cmd=TURN, stop=True, **auto),
              expect(cmd_status=rp.CMD_STATUS_STOPPED,
-                    drive_applied=0, steer_applied=0,
+                    drive_applied=0, rotate_applied=0,
                     indicator_state=rp.INDICATOR_AUTONOMOUS)),
 
         Step("8. report TARGET_REACHED",
-             dict(drive_cmd=0, steer_cmd=0, stop=True,
+             dict(drive_cmd=0, rotate_cmd=0, stop=True,
                   indicator_request=rp.INDICATOR_ARRIVED, **auto),
              expect(indicator_state=rp.INDICATOR_ARRIVED,
                     cmd_status=rp.CMD_STATUS_STOPPED,
                     drive_applied=0)),
 
         Step("9. request autonomous return",
-             dict(drive_cmd=0, steer_cmd=0, return_request=True,
+             dict(drive_cmd=0, rotate_cmd=0, return_request=True,
                   indicator_request=rp.INDICATOR_ARRIVED, **auto),
              expect(return_active=True, mode=rp.MODE_AUTONOMOUS)),
 
@@ -237,46 +237,46 @@ def build_mission():
              expect(mode=rp.MODE_TELEOP, cmd_status=rp.CMD_STATUS_STOPPED)),
 
         Step("11. TELEOP refuses an autonomy command",
-             dict(drive_cmd=FAST, steer_cmd=0, mode=rp.MODE_TELEOP,
+             dict(drive_cmd=FAST, rotate_cmd=0, mode=rp.MODE_TELEOP,
                   c2_lost=False, from_autonomy=True),
              all_of(expect(mode=rp.MODE_TELEOP,
                            cmd_status=rp.CMD_STATUS_WRONG_SOURCE,
-                           drive_applied=0, steer_applied=0),
+                           drive_applied=0, rotate_applied=0),
                     fault_set(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
         Step("12. operator grants AUTONOMOUS again",
              grant_auto,
              expect(mode=rp.MODE_AUTONOMOUS, cmd_status=rp.CMD_STATUS_STOPPED)),
 
         Step("13. AUTONOMOUS accepts the same command",
-             dict(drive_cmd=FAST, steer_cmd=0, **auto),
+             dict(drive_cmd=FAST, rotate_cmd=0, **auto),
              all_of(expect(mode=rp.MODE_AUTONOMOUS,
                            cmd_status=rp.CMD_STATUS_APPLIED,
                            drive_applied=FAST),
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("14. AUTONOMOUS refuses a teleop command",
-             dict(drive_cmd=FAST, steer_cmd=0, mode=rp.MODE_AUTONOMOUS,
+             dict(drive_cmd=FAST, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS,
                   c2_lost=False, from_autonomy=False),
              all_of(expect(cmd_status=rp.CMD_STATUS_WRONG_SOURCE,
                            drive_applied=0),
                     fault_set(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("15. an arrival claim needs authority too",
-             dict(drive_cmd=0, steer_cmd=0, mode=rp.MODE_AUTONOMOUS,
+             dict(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS,
                   c2_lost=False, from_autonomy=False,
                   indicator_request=rp.INDICATOR_ARRIVED),
              expect(indicator_state=rp.INDICATOR_AUTONOMOUS)),
 
         Step("16. stop overrides an authorised command",
-             dict(drive_cmd=FAST, steer_cmd=TURN, stop=True, **auto),
+             dict(drive_cmd=FAST, rotate_cmd=TURN, stop=True, **auto),
              expect(cmd_status=rp.CMD_STATUS_STOPPED, drive_applied=0)),
 
         Step("17. abort overrides an authorised command",
-             dict(drive_cmd=FAST, steer_cmd=TURN, autonomy_abort=True, **auto),
+             dict(drive_cmd=FAST, rotate_cmd=TURN, autonomy_abort=True, **auto),
              expect(cmd_status=rp.CMD_STATUS_STOPPED, drive_applied=0)),
 
         Step("18. teleop drives again afterwards",
-             dict(drive_cmd=CRUISE, steer_cmd=0, **teleop),
+             dict(drive_cmd=CRUISE, rotate_cmd=0, **teleop),
              all_of(expect(mode=rp.MODE_TELEOP,
                            cmd_status=rp.CMD_STATUS_APPLIED,
                            drive_applied=CRUISE,
@@ -288,7 +288,7 @@ def build_mission():
 FEEDBACK_FIELDS = (
     "mode",
     "drive_applied",
-    "steer_applied",
+    "rotate_applied",
     "controller_health",
     "cmd_age_ms",
     "fault_status",
@@ -303,7 +303,7 @@ def run_mission(link, steps=None, verbose=True, settle_s=0.4):
 
     deadline = time.monotonic() + settle_s
     while time.monotonic() < deadline:
-        jl.send_control(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+        jl.send_control(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                         c2_lost=False)
         jl.poll()
         time.sleep(period)
@@ -377,7 +377,7 @@ def main():
                                      if not missing else "MISSING %s" % missing))
         print("  mode=%s  applied=(%+d,%+d)  health=%s  age=%sms  faults=%s"
               % (rp.MODE_NAMES.get(last["mode"], "?"), last["drive_applied"],
-                 last["steer_applied"],
+                 last["rotate_applied"],
                  rp.CTRL_HEALTH_NAMES.get(last["controller_health"], "?"),
                  last["cmd_age_ms"],
                  ",".join(rp.fault_names(last["fault_status"])) or "none"))

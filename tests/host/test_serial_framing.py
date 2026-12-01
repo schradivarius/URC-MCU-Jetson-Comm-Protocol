@@ -159,7 +159,7 @@ class TestFramingComposesWithTheProtocol(unittest.TestCase):
         result, msg = rp.decode_control(received, can_id=can_id)
         self.assertEqual(result, rp.DECODE_OK, rp.DECODE_NAMES.get(result))
         self.assertEqual(msg["drive_cmd"], 450)
-        self.assertEqual(msg["steer_cmd"], -320)
+        self.assertEqual(msg["rotate_cmd"], -320)
         self.assertEqual(msg["mode"], rp.MODE_TELEOP)
         self.assertEqual(msg["seq"], 0xC0)
 

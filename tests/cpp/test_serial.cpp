@@ -205,7 +205,7 @@ static void the_worst_case_frame_fits_the_declared_buffer() {
 static void a_control_frame_survives_framing_and_still_validates() {
     ControlMsg sent;
     sent.drive_cmd = 450;
-    sent.steer_cmd = -320;
+    sent.rotate_cmd = -320;
     sent.mode = MODE_TELEOP;
     sent.stop = false;
     sent.autonomy_abort = false;
@@ -228,14 +228,14 @@ static void a_control_frame_survives_framing_and_still_validates() {
     CHECK_EQ(decodeControl(id, out.data(), static_cast<uint8_t>(out.size()), got),
              DECODE_OK);
     CHECK_EQ(got.drive_cmd, sent.drive_cmd);
-    CHECK_EQ(got.steer_cmd, sent.steer_cmd);
+    CHECK_EQ(got.rotate_cmd, sent.rotate_cmd);
     CHECK_EQ(got.mode, sent.mode);
     CHECK_EQ(got.seq, sent.seq);
 }
 
 static void a_corrupted_payload_is_caught_by_the_protocol_crc() {
     ControlMsg sent;
-    sent.drive_cmd = 100; sent.steer_cmd = 0; sent.mode = MODE_TELEOP;
+    sent.drive_cmd = 100; sent.rotate_cmd = 0; sent.mode = MODE_TELEOP;
     sent.stop = false; sent.autonomy_abort = false; sent.return_request = false;
     sent.indicator_request = INDICATOR_OFF; sent.c2_lost = false;
     sent.from_autonomy = false; sent.seq = 7;

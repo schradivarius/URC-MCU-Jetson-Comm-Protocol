@@ -1,6 +1,7 @@
 #include "../../firmware/src/rover_controller.h"
 #include "../../firmware/src/rover_drive.h"
 #include "../../firmware/src/rover_drive_sim.h"
+#include "../../firmware/src/rover_rotation.h"
 #include "test_framework.h"
 
 using namespace rover;
@@ -22,12 +23,12 @@ static bool sourceBit(Source src, uint8_t mode) {
 }
 
 static uint8_t g_seq = 0;
-static bool sendFrame(RoverController& ctl, int16_t drive, int16_t steer,
+static bool sendFrame(RoverController& ctl, int16_t drive, int16_t rotate,
                       uint8_t mode, bool stop, bool abort = false,
                       bool ret = false, uint8_t ind = INDICATOR_OFF,
                       bool c2_lost = false, Source src = SRC_OWNER) {
     ControlMsg m;
-    m.drive_cmd = drive; m.steer_cmd = steer; m.mode = mode;
+    m.drive_cmd = drive; m.rotate_cmd = rotate; m.mode = mode;
     m.stop = stop; m.autonomy_abort = abort; m.return_request = ret;
     m.c2_lost = c2_lost; m.from_autonomy = sourceBit(src, mode);
     m.indicator_request = ind; m.seq = ++g_seq;
@@ -40,19 +41,19 @@ static void grantMode(RoverController& ctl, uint8_t mode, bool c2_lost = false) 
               c2_lost, SRC_TELEOP);
 }
 
-static bool sendControl(RoverController& ctl, int16_t drive, int16_t steer,
+static bool sendControl(RoverController& ctl, int16_t drive, int16_t rotate,
                         uint8_t mode, bool stop, bool abort = false,
                         bool ret = false, uint8_t ind = INDICATOR_OFF,
                         bool c2_lost = false, Source src = SRC_OWNER) {
     if (modePermitsMotion(mode) && ctl.activeMode() != mode) {
         grantMode(ctl, mode, c2_lost);
     }
-    return sendFrame(ctl, drive, steer, mode, stop, abort, ret, ind, c2_lost, src);
+    return sendFrame(ctl, drive, rotate, mode, stop, abort, ret, ind, c2_lost, src);
 }
 
 static bool sendWithSeq(RoverController& ctl, uint8_t seq, int16_t drive = 400) {
     ControlMsg m;
-    m.drive_cmd = drive; m.steer_cmd = 0; m.mode = MODE_TELEOP;
+    m.drive_cmd = drive; m.rotate_cmd = 0; m.mode = MODE_TELEOP;
     m.stop = false; m.autonomy_abort = false; m.return_request = false;
     m.c2_lost = false; m.from_autonomy = false;
     m.indicator_request = INDICATOR_OFF; m.seq = seq;
@@ -137,7 +138,7 @@ static void undefined_mode_never_permits_motion() {
     for (int m = 3; m <= 255; m += 29) {
         RoverController ctl = freshController();
         ControlMsg msg;
-        msg.drive_cmd = 1000; msg.steer_cmd = 500;
+        msg.drive_cmd = 1000; msg.rotate_cmd = 500;
         msg.mode = static_cast<uint8_t>(m);
         msg.stop = false; msg.autonomy_abort = false; msg.return_request = false;
         msg.indicator_request = INDICATOR_OFF; msg.seq = 1;
@@ -190,7 +191,7 @@ static void a_bad_crc_does_not_refresh_the_watchdog() {
     advance(290);
     for (int i = 0; i < 5; ++i) {
         ControlMsg m;
-        m.drive_cmd = 1000; m.steer_cmd = 0; m.mode = MODE_TELEOP;
+        m.drive_cmd = 1000; m.rotate_cmd = 0; m.mode = MODE_TELEOP;
         m.stop = false; m.autonomy_abort = false; m.return_request = false;
         m.indicator_request = INDICATOR_OFF; m.seq = static_cast<uint8_t>(i);
         uint8_t buf[8] = {0};
@@ -211,7 +212,7 @@ static void foreign_can_id_does_not_refresh_the_watchdog() {
     advance(290);
     uint8_t buf[8] = {0};
     ControlMsg m;
-    m.drive_cmd = 999; m.steer_cmd = 0; m.mode = MODE_TELEOP;
+    m.drive_cmd = 999; m.rotate_cmd = 0; m.mode = MODE_TELEOP;
     m.stop = false; m.autonomy_abort = false; m.return_request = false;
     m.indicator_request = INDICATOR_OFF; m.seq = 9;
     encodeControl(m, buf);
@@ -224,10 +225,10 @@ static void foreign_can_id_does_not_refresh_the_watchdog() {
 static void out_of_range_command_never_moves_the_rover() {
     RoverController ctl = freshController();
     CHECK(!sendControl(ctl, CMD_MAX + 1, 0, MODE_TELEOP, false));
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, 0);
-    CHECK_EQ(steer, 0);
+    CHECK_EQ(rotate, 0);
 }
 
 static void out_of_range_command_does_not_refresh_the_watchdog() {
@@ -349,8 +350,8 @@ static void c2_loss_stops_a_teleoperated_rover_but_not_an_autonomous_one() {
     sendControl(ctl, 800, 0, MODE_AUTONOMOUS, false, false, false,
                 INDICATOR_AUTONOMOUS, true);
     CHECK(!ctl.effectiveStop());
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, 800);
 
     RoverController tele = freshController();
@@ -358,7 +359,7 @@ static void c2_loss_stops_a_teleoperated_rover_but_not_an_autonomous_one() {
     sendControl(tele, 800, 0, MODE_TELEOP, false, false, false,
                 INDICATOR_TELEOP, true);
     CHECK(tele.effectiveStop());
-    tele.commandedOutputs(drive, steer);
+    tele.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, 0);
 
     sendControl(tele, 800, 0, MODE_TELEOP, false, false, false,
@@ -851,7 +852,7 @@ static void the_echo_carries_the_reason_the_last_frame_was_rejected() {
     CHECK(sendControl(ctl, 400, 0, MODE_TELEOP, false));
     uint8_t buf[8] = {0};
     ControlMsg m;
-    m.drive_cmd = 400; m.steer_cmd = 0; m.mode = MODE_TELEOP;
+    m.drive_cmd = 400; m.rotate_cmd = 0; m.mode = MODE_TELEOP;
     m.stop = false; m.autonomy_abort = false; m.return_request = false;
     m.c2_lost = false; m.from_autonomy = false;
     m.indicator_request = INDICATOR_OFF; m.seq = ++g_seq;
@@ -872,7 +873,7 @@ static void the_echo_reports_a_refused_command_as_zero() {
     int16_t d, s; ctl.commandedOutputs(d, s);
     TelemetryCmdEcho e = ctl.buildCmdEcho(d, s);
     CHECK_EQ(e.drive_applied, 0);
-    CHECK_EQ(e.steer_applied, 0);
+    CHECK_EQ(e.rotate_applied, 0);
     CHECK_EQ(cmdStatusOf(e.status), CMD_STATUS_WRONG_SOURCE);
 }
 
@@ -1106,15 +1107,15 @@ static void non_critical_faults_are_reported_but_do_not_stop_the_rover() {
 static void commanded_is_what_the_drive_stage_is_handed() {
     RoverController ctl = freshController();
     CHECK_EQ(ctl.getCommandedDrive(), 0);
-    CHECK_EQ(ctl.getCommandedSteer(), 0);
+    CHECK_EQ(ctl.getCommandedRotation(), 0);
 
     sendControl(ctl, 500, 100, MODE_TELEOP, false);
     CHECK_EQ(ctl.getCommandedDrive(), 500);
-    CHECK_EQ(ctl.getCommandedSteer(), 100);
+    CHECK_EQ(ctl.getCommandedRotation(), 100);
 
     sendControl(ctl, 500, 100, MODE_TELEOP, true);
     CHECK_EQ(ctl.getCommandedDrive(), 0);
-    CHECK_EQ(ctl.getCommandedSteer(), 0);
+    CHECK_EQ(ctl.getCommandedRotation(), 0);
 
     sendFrame(ctl, 500, 100, MODE_TELEOP, false, false, false, INDICATOR_OFF,
               false, SRC_AUTONOMY);
@@ -1124,53 +1125,46 @@ static void commanded_is_what_the_drive_stage_is_handed() {
               INDICATOR_OFF, false, SRC_AUTONOMY);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
     CHECK_EQ(ctl.getCommandedDrive(), 0);
-    CHECK_EQ(ctl.getCommandedSteer(), 0);
+    CHECK_EQ(ctl.getCommandedRotation(), 0);
 }
 
 static void measured_is_whatever_the_plant_last_reported() {
     RoverController ctl = freshController();
     CHECK_EQ(ctl.getMeasuredDrive(), 0);
-    CHECK_EQ(ctl.getMeasuredSteer(), 0);
+    CHECK_EQ(ctl.getMeasuredRotation(), 0);
 
     ctl.updateMeasured(321, -45);
     CHECK_EQ(ctl.getMeasuredDrive(), 321);
-    CHECK_EQ(ctl.getMeasuredSteer(), -45);
+    CHECK_EQ(ctl.getMeasuredRotation(), -45);
 
     sendControl(ctl, 500, 100, MODE_TELEOP, false);
     CHECK_EQ(ctl.getMeasuredDrive(), 321);
     CHECK_EQ(ctl.getCommandedDrive(), 500);
     ctl.updateMeasured(999, 999);
     CHECK_EQ(ctl.getCommandedDrive(), 500);
-    CHECK_EQ(ctl.getCommandedSteer(), 100);
+    CHECK_EQ(ctl.getCommandedRotation(), 100);
 }
 
 struct Plant {
-    DriveModule drv;
-    DriveSim    sim;
-    int16_t     steer_fb = 0;
+    DriveModule     drv;
+    DriveSim        sim;
+    RotationTracker rot;
 };
 
 static void runLoop(RoverController& ctl, Plant& p, uint32_t ms, int16_t drive,
-                    int16_t steer, bool stop, bool stalled = false) {
+                    int16_t rotate, bool stop, bool stalled = false) {
     for (uint32_t i = 0; i < ms; ++i) {
-        if (i % 50 == 0) sendFrame(ctl, drive, steer, MODE_TELEOP, stop);
+        if (i % 50 == 0) sendFrame(ctl, drive, rotate, MODE_TELEOP, stop);
         advance(1);
-        int16_t d, s;
-        ctl.commandedOutputs(d, s);
-        const DriveOutputs& out = p.drv.update(d, s, !ctl.effectiveStop());
+        int16_t d, r;
+        ctl.commandedOutputs(d, r);
+        const DriveOutputs& out = p.drv.update(d, r, !ctl.effectiveStop());
         p.sim.update(out.left_effort, out.right_effort,
                      out.energized && !stalled, g_now);
-        if (!stalled) {
-            if (p.steer_fb < out.steer_effort)
-                p.steer_fb = static_cast<int16_t>(p.steer_fb + 25 < out.steer_effort
-                                                  ? p.steer_fb + 25 : out.steer_effort);
-            else if (p.steer_fb > out.steer_effort)
-                p.steer_fb = static_cast<int16_t>(p.steer_fb - 25 > out.steer_effort
-                                                  ? p.steer_fb - 25 : out.steer_effort);
-        }
-        ctl.updateMeasured(
-            scaledFromMps((p.sim.left().measured_mps + p.sim.right().measured_mps) / 2.0f),
-            p.steer_fb);
+        const int16_t left  = scaledFromMps(p.sim.left().measured_mps);
+        const int16_t right = scaledFromMps(p.sim.right().measured_mps);
+        p.rot.update(out.rotate_effort, left, right, g_now);
+        ctl.updateMeasured(driveFromWheels(left, right), p.rot.measured());
     }
 }
 
@@ -1187,7 +1181,7 @@ static void measured_follows_commanded_in_the_closed_loop() {
 
     runLoop(ctl, p, 1000, 500, 200, false);
     CHECK(gap(ctl.getCommandedDrive(), ctl.getMeasuredDrive()) <= 10);
-    CHECK_EQ(ctl.getMeasuredSteer(), 200);
+    CHECK(gap(ctl.getMeasuredRotation(), 200) <= 10);
 
     runLoop(ctl, p, 1, 500, 200, true);
     CHECK_EQ(ctl.getCommandedDrive(), 0);
@@ -1204,8 +1198,8 @@ static void a_stalled_drivetrain_leaves_the_gap_open() {
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_APPLIED);
     CHECK_EQ(ctl.getCommandedDrive(), 500);
     CHECK_EQ(ctl.getMeasuredDrive(), 0);
-    CHECK_EQ(ctl.getMeasuredSteer(), 0);
-    CHECK(gap(ctl.getCommandedSteer(), ctl.getMeasuredSteer()) == 200);
+    CHECK_EQ(ctl.getMeasuredRotation(), 0);
+    CHECK(gap(ctl.getCommandedRotation(), ctl.getMeasuredRotation()) == 200);
 }
 
 static void freshFeedback(RoverController& ctl) {
@@ -1215,11 +1209,11 @@ static void freshFeedback(RoverController& ctl) {
 static void a_channel_that_never_reported_is_unknown_not_zero() {
     RoverController ctl = freshController();
     CHECK_EQ(ctl.encoderAgeMs(), FEEDBACK_AGE_UNKNOWN);
-    CHECK_EQ(ctl.steerAgeMs(), FEEDBACK_AGE_UNKNOWN);
+    CHECK_EQ(ctl.rotationAgeMs(), FEEDBACK_AGE_UNKNOWN);
     CHECK(ctl.encoderStale());
-    CHECK(ctl.steerStale());
+    CHECK(ctl.rotationStale());
     CHECK(!ctl.encoderInvalid());
-    CHECK(!ctl.steerInvalid());
+    CHECK(!ctl.rotationInvalid());
 }
 
 static void the_age_is_measured_from_the_last_update() {
@@ -1228,9 +1222,9 @@ static void the_age_is_measured_from_the_last_update() {
     CHECK_EQ(ctl.encoderAgeMs(), static_cast<uint16_t>(0));
     advance(40);
     CHECK_EQ(ctl.encoderAgeMs(), static_cast<uint16_t>(40));
-    CHECK_EQ(ctl.steerAgeMs(), static_cast<uint16_t>(40));
+    CHECK_EQ(ctl.rotationAgeMs(), static_cast<uint16_t>(40));
     CHECK(!ctl.encoderStale());
-    CHECK(!ctl.steerStale());
+    CHECK(!ctl.rotationStale());
 }
 
 static void a_frozen_channel_goes_stale_while_the_other_stays_fresh() {
@@ -1242,9 +1236,9 @@ static void a_frozen_channel_goes_stale_while_the_other_stays_fresh() {
         ctl.updateFeedback(frozen_at, true, g_now, true);
     }
     CHECK(ctl.encoderStale());
-    CHECK(!ctl.steerStale());
+    CHECK(!ctl.rotationStale());
     CHECK_EQ(ctl.encoderAgeMs(), static_cast<uint16_t>(200));
-    CHECK_EQ(ctl.steerAgeMs(), static_cast<uint16_t>(0));
+    CHECK_EQ(ctl.rotationAgeMs(), static_cast<uint16_t>(0));
 }
 
 static void staleness_trips_exactly_at_the_boundary() {
@@ -1283,7 +1277,7 @@ static void an_impossible_reading_is_invalid_but_not_stale() {
     ctl.updateFeedback(g_now, false, g_now, true);
     CHECK(ctl.encoderInvalid());
     CHECK(!ctl.encoderStale());
-    CHECK(!ctl.steerInvalid());
+    CHECK(!ctl.rotationInvalid());
 }
 
 static void stale_and_invalid_reach_the_fault_word() {
@@ -1292,14 +1286,14 @@ static void stale_and_invalid_reach_the_fault_word() {
     freshFeedback(ctl);
     CHECK((ctl.faultWord() & FAULT_STALE_FEEDBACK) == 0);
     CHECK((ctl.faultWord() & FAULT_ENCODER_FAULT) == 0);
-    CHECK((ctl.faultWord() & FAULT_STEERING_FAULT) == 0);
+    CHECK((ctl.faultWord() & FAULT_ROTATION_FAULT) == 0);
 
     const uint32_t at = g_now;
     advance(FEEDBACK_STALE_MS);
     ctl.updateFeedback(at, false, at, false);
     CHECK((ctl.faultWord() & FAULT_STALE_FEEDBACK) != 0);
     CHECK((ctl.faultWord() & FAULT_ENCODER_FAULT) != 0);
-    CHECK((ctl.faultWord() & FAULT_STEERING_FAULT) != 0);
+    CHECK((ctl.faultWord() & FAULT_ROTATION_FAULT) != 0);
 }
 
 static void stale_feedback_does_not_stop_the_rover() {
@@ -1311,8 +1305,8 @@ static void stale_feedback_does_not_stop_the_rover() {
     advance(FEEDBACK_STALE_MS + 50);
     ctl.updateFeedback(at, false, at, false);
     CHECK(!ctl.effectiveStop());
-    int16_t drive, steer;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive, rotate;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, static_cast<int16_t>(400));
     CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
 }
@@ -1369,11 +1363,11 @@ static void the_feedback_frame_carries_what_the_accessors_say() {
 
     const TelemetryFeedback m = ctl.buildFeedback();
     CHECK_EQ(m.encoder_age_ms, ctl.encoderAgeMs());
-    CHECK_EQ(m.steer_age_ms, ctl.steerAgeMs());
+    CHECK_EQ(m.rotation_age_ms, ctl.rotationAgeMs());
     CHECK_EQ(m.cmd_source, ctl.commandSource());
     CHECK((m.flags & FB_FLAG_ENCODER_STALE) != 0);
-    CHECK((m.flags & FB_FLAG_STEER_STALE) == 0);
-    CHECK((m.flags & FB_FLAG_STEER_INVALID) != 0);
+    CHECK((m.flags & FB_FLAG_ROTATION_STALE) == 0);
+    CHECK((m.flags & FB_FLAG_ROTATION_INVALID) != 0);
     CHECK((m.flags & FB_FLAGS_RESERVED_MASK) == 0);
 }
 
@@ -1393,7 +1387,7 @@ static void the_feedback_frame_round_trips_on_the_wire() {
              DECODE_OK);
     CHECK_EQ(seq, static_cast<uint8_t>(77));
     CHECK_EQ(got.encoder_age_ms, sent.encoder_age_ms);
-    CHECK_EQ(got.steer_age_ms, sent.steer_age_ms);
+    CHECK_EQ(got.rotation_age_ms, sent.rotation_age_ms);
     CHECK_EQ(got.cmd_source, sent.cmd_source);
     CHECK_EQ(got.flags, sent.flags);
 }
@@ -1405,10 +1399,10 @@ static void an_estop_forces_a_stop_at_full_throttle() {
 
     ctl.updateEstop(true);
     CHECK(ctl.effectiveStop());
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, static_cast<int16_t>(0));
-    CHECK_EQ(steer, static_cast<int16_t>(0));
+    CHECK_EQ(rotate, static_cast<int16_t>(0));
 }
 
 static void an_estop_shows_its_own_mode_and_fault_bit() {
@@ -1440,10 +1434,10 @@ static void commands_are_refused_while_the_estop_is_held() {
     for (int i = 0; i < 5; ++i) {
         advance(10);
         sendControl(ctl, 1000, 1000, MODE_TELEOP, false);
-        int16_t drive = -1, steer = -1;
-        ctl.commandedOutputs(drive, steer);
+        int16_t drive = -1, rotate = -1;
+        ctl.commandedOutputs(drive, rotate);
         CHECK_EQ(drive, static_cast<int16_t>(0));
-        CHECK_EQ(steer, static_cast<int16_t>(0));
+        CHECK_EQ(rotate, static_cast<int16_t>(0));
         CHECK_EQ(ctl.activeMode(), MODE_ESTOP);
     }
     CHECK_EQ(ctl.commandSource(), CMD_SOURCE_NONE);
@@ -1462,8 +1456,8 @@ static void releasing_the_estop_does_not_resume_motion() {
 
     advance(10);
     sendControl(ctl, 600, 0, MODE_TELEOP, false);
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, static_cast<int16_t>(0));
     CHECK(ctl.estopLatched());
 }
@@ -1509,8 +1503,8 @@ static void an_operator_safe_command_clears_the_latch_and_restores_motion() {
 
     advance(10);
     sendControl(ctl, 450, 0, MODE_TELEOP, false);
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
     CHECK_EQ(drive, static_cast<int16_t>(450));
 }
@@ -1539,8 +1533,8 @@ static void a_rover_that_boots_estopped_stays_stopped() {
 
     advance(10);
     sendControl(ctl, 1000, 0, MODE_AUTONOMOUS, false);
-    int16_t drive = -1, steer = -1;
-    ctl.commandedOutputs(drive, steer);
+    int16_t drive = -1, rotate = -1;
+    ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, static_cast<int16_t>(0));
 }
 
