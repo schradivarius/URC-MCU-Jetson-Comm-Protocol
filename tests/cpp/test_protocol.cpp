@@ -64,7 +64,7 @@ static ControlMsg makeControl(int16_t d, int16_t s, uint8_t mode, bool stop,
                               bool abort, bool ret, uint8_t ind, uint8_t seq,
                               bool c2_lost = false, bool from_autonomy = false) {
     ControlMsg m;
-    m.drive_cmd = d; m.steer_cmd = s; m.mode = mode;
+    m.drive_cmd = d; m.rotate_cmd = s; m.mode = mode;
     m.stop = stop; m.autonomy_abort = abort; m.return_request = ret;
     m.c2_lost = c2_lost; m.from_autonomy = from_autonomy;
     m.indicator_request = ind; m.seq = seq;
@@ -126,7 +126,7 @@ static void control_round_trips_every_field() {
         ControlMsg out;
         CHECK_EQ(decodeControl(CAN_ID_CONTROL, buf, FRAME_DLC, out), DECODE_OK);
         CHECK_EQ(out.drive_cmd, in.drive_cmd);
-        CHECK_EQ(out.steer_cmd, in.steer_cmd);
+        CHECK_EQ(out.rotate_cmd, in.rotate_cmd);
         CHECK_EQ(out.mode, in.mode);
         CHECK_EQ(out.stop ? 1 : 0, in.stop ? 1 : 0);
         CHECK_EQ(out.autonomy_abort ? 1 : 0, in.autonomy_abort ? 1 : 0);
@@ -167,14 +167,14 @@ static void indicator_request_survives_alongside_flags() {
 }
 
 static void telemetry_drive_l_round_trips() {
-    TelemetryDriveL in; in.enc_left = -123456; in.steer_fb = -1000;
+    TelemetryDriveL in; in.enc_left = -123456; in.rotation_fb = -1000;
     uint8_t buf[8] = {0};
     CHECK_EQ(encodeTelemetryDriveL(in, 7, buf), FRAME_DLC);
     TelemetryDriveL out; uint8_t seq = 0;
     CHECK_EQ(decodeTelemetryDriveL(CAN_ID_TELEM_DRIVE_L, buf, FRAME_DLC, out, seq),
              DECODE_OK);
     CHECK_EQ(out.enc_left, in.enc_left);
-    CHECK_EQ(out.steer_fb, in.steer_fb);
+    CHECK_EQ(out.rotation_fb, in.rotation_fb);
     CHECK_EQ(seq, 7);
 }
 
@@ -425,7 +425,7 @@ static void the_cmd_echo_frame_round_trips() {
     };
     for (const auto& c : cases) {
         TelemetryCmdEcho in;
-        in.drive_applied = c.d; in.steer_applied = c.s; in.ack_seq = c.ack;
+        in.drive_applied = c.d; in.rotate_applied = c.s; in.ack_seq = c.ack;
         in.status = packCmdStatus(c.st, DECODE_OK, false);
         uint8_t buf[8] = {0};
         CHECK_EQ(encodeTelemetryCmdEcho(in, 77, buf), FRAME_DLC);
@@ -434,7 +434,7 @@ static void the_cmd_echo_frame_round_trips() {
         CHECK_EQ(decodeTelemetryCmdEcho(CAN_ID_TELEM_CMD_ECHO, buf, FRAME_DLC,
                                         out, seq), DECODE_OK);
         CHECK_EQ(out.drive_applied, c.d);
-        CHECK_EQ(out.steer_applied, c.s);
+        CHECK_EQ(out.rotate_applied, c.s);
         CHECK_EQ(out.ack_seq, c.ack);
         CHECK_EQ(cmdStatusOf(out.status), c.st);
         CHECK_EQ(seq, 77);

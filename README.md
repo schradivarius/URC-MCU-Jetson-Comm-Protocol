@@ -18,7 +18,7 @@ autonomy and teleop commands are refused in each other's modes.
 
 | | |
 |---|---|
-| Protocol, safety logic, firmware | Implemented, **366 tests** passing |
+| Protocol, safety logic, firmware | Implemented, **394 tests** passing |
 | Cross-language codec | Pinned byte-for-byte, plus every validation predicate |
 | Autonomy → drive-stage loop (Task 4) | Closed and verified end to end (`make autonomy`) |
 | **Validated on real hardware** | **Not yet — see [Known gaps](#known-gaps)** |
@@ -35,7 +35,7 @@ than mocking them, so there is no dependency to manage.
 git clone https://github.com/schradivarius/URC-MCU-Jetson-Comm-Protocol.git
 cd URC-MCU-Jetson-Comm-Protocol
 
-make test      # 231 C++ tests + 135 host tests
+make test      # 256 C++ tests + 138 host tests
 make demo      # no-hardware message-exchange demonstration (Task 3)
 make autonomy  # mock autonomy stack driving the firmware (Task 4)
 ```
@@ -54,10 +54,10 @@ firmware/                    C++ — runs on the Teensy 4.1
   src/rover_config.h           every protocol + timing constant ─┐
   src/rover_protocol.*         message definitions + codec       │
   src/rover_controller.*       command/safety state machine      │ pure C++,
-  src/rover_drive.*            drive/steering output stage       │ no Arduino
+  src/rover_drive.*            drive mix + pulse-width output    │ no Arduino
   src/rover_drive_sim.*        simulated drivetrain (lags)       │
   src/rover_encoder.*          simulated wheel encoders          │
-  src/rover_steer_sim.*        simulated steering actuator       │
+  src/rover_rotation.*         rotation measured from the wheels │
   src/rover_feedback_faults.*  controlled failures of the above  │
   src/rover_serial.*           SLIP framing for the serial link ─┘
 
@@ -105,16 +105,17 @@ make test-host   # host side only — compiles the C++ core
 | Suite | Tests | Answers |
 |---|---:|---|
 | `tests/cpp/test_protocol.cpp` | 43 | Wire format, CRC-8, and every validation predicate |
-| `tests/cpp/test_controller.cpp` | 106 | **Does the rover stop when it should?** And: does it refuse a command from the wrong half of the stack? Does it report feedback it can no longer trust? |
-| `tests/cpp/test_drive.cpp` | 17 | Does a command become the right motor output — and never one it was told not to? |
+| `tests/cpp/test_controller.cpp` | 116 | **Does the rover stop when it should?** And: does it refuse a command from the wrong half of the stack? Does it report feedback it can no longer trust? |
+| `tests/cpp/test_drive.cpp` | 20 | Does a command become the right motor output — and never one it was told not to? Does a rotation command alone turn the rover in place? |
 | `tests/cpp/test_drive_sim.cpp` | 9 | Does the fake drivetrain lag the way a real one does, instead of teleporting? |
 | `tests/cpp/test_encoder.cpp` | 9 | Do the fake encoders count, wrap and go stale correctly? |
-| `tests/cpp/test_steer_sim.cpp` | 14 | Does simulated steering move *through* its range, and is the error signed the way a controller expects? |
+| `tests/cpp/test_rotation.cpp` | 15 | Is the rover's rotation recovered from the two wheel speeds, and is the error signed the way a controller expects? |
 | `tests/cpp/test_feedback_faults.cpp` | 16 | When a sensor freezes, lies or runs late, is each one told from the others? |
 | `tests/cpp/test_serial.cpp` | 17 | Does serial framing survive noise, resets and every byte value? |
-| `tests/host/test_config_sync.py` | 15 | Do the C++ and Python configs hold the same constants? |
+| `tests/cpp/test_estop.cpp` | 11 | Does the E-stop input debounce, latch, and refuse to resume on release? |
+| `tests/host/test_config_sync.py` | 17 | Do the C++ and Python configs hold the same constants? |
 | `tests/host/test_golden_vectors.py` | 33 | Do C++ and Python agree byte-for-byte? |
-| `tests/host/test_integration.py` | 46 | Do both ends actually talk to each other? |
+| `tests/host/test_integration.py` | 47 | Do both ends actually talk to each other? |
 | `tests/host/test_autonomy_mission.py` | 10 | Does an autonomy decision reach the drive stage — and would we notice if it stopped? |
 | `tests/host/test_serial_framing.py` | 22 | Do the C++ and Python framers produce the same bytes? |
 | `tests/host/test_feedback_failures.py` | 9 | Does a broken sensor reach the *Jetson* as the right fault — and does the rover keep driving, as Task 5 says it must for now? |
@@ -173,9 +174,9 @@ tests/cpp/build/rover_sim --inject encoder-frozen
 | `--inject` | What breaks |
 |---|---|
 | `encoder-frozen` | The left encoder repeats one plausible reading forever |
-| `steer-frozen` | Steering feedback stops moving |
+| `rotation-frozen` | Rotation feedback stops moving |
 | `encoder-impossible` | A wheel RPM an order of magnitude past full scale |
-| `steer-impossible` | A steering position the actuator cannot reach |
+| `rotation-impossible` | A turn rate the wheel pair could not have produced |
 | `delayed` | Both channels report real readings 250 ms late |
 
 The injection is on the **simulated** side (`firmware/src/rover_feedback_faults.*`)

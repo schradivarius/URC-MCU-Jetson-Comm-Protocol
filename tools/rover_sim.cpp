@@ -10,7 +10,7 @@
 #include "../firmware/src/rover_drive.h"
 #include "../firmware/src/rover_drive_sim.h"
 #include "../firmware/src/rover_encoder.h"
-#include "../firmware/src/rover_steer_sim.h"
+#include "../firmware/src/rover_rotation.h"
 #include "../firmware/src/rover_feedback_faults.h"
 
 using namespace rover;
@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     DriveModule drv;
     DriveSim feedback(seed);
     SimulatedEncoder enc_l, enc_r;
-    SteerSim steer_plant;
+    RotationTracker rotation;
     FeedbackFaultInjector injector;
     injector.arm(injected_fault);
     std::string pending;
@@ -83,24 +83,26 @@ int main(int argc, char** argv) {
             }
         }
 
-        int16_t drive, steer;
-        ctl.commandedOutputs(drive, steer);
+        int16_t drive, rotate;
+        ctl.commandedOutputs(drive, rotate);
         const bool stopped = ctl.effectiveStop();
-        const DriveOutputs& out = drv.update(drive, steer, !stopped);
+        const DriveOutputs& out = drv.update(drive, rotate, !stopped);
 
         const uint32_t now_ms = realMillis();
         feedback.update(out.left_effort, out.right_effort, out.energized, now_ms);
-        enc_l.update(scaledFromMps(feedback.left().measured_mps), now_ms);
-        enc_r.update(scaledFromMps(feedback.right().measured_mps), now_ms);
-        steer_plant.update(out.steer_effort, now_ms);
+        const int16_t left_measured  = scaledFromMps(feedback.left().measured_mps);
+        const int16_t right_measured = scaledFromMps(feedback.right().measured_mps);
+        enc_l.update(left_measured, now_ms);
+        enc_r.update(right_measured, now_ms);
+        rotation.update(out.rotate_effort, left_measured, right_measured, now_ms);
 
-        EncoderFeedback ef = enc_l.feedback(now_ms);
-        SteerFeedback   sf = steer_plant.feedback(now_ms);
-        injector.apply(ef, sf, now_ms);
+        EncoderFeedback  ef = enc_l.feedback(now_ms);
+        RotationFeedback rf = rotation.feedback(now_ms);
+        injector.apply(ef, rf, now_ms);
 
-        const int32_t enc_left  = ef.count;
-        const int32_t enc_right = enc_r.feedback(now_ms).count;
-        const int16_t steer_fb  = sf.measured;
+        const int32_t enc_left    = ef.count;
+        const int32_t enc_right   = enc_r.feedback(now_ms).count;
+        const int16_t rotation_fb = rf.measured;
         const int32_t effort_mag =
             (std::abs(out.left_effort) + std::abs(out.right_effort)) / 2;
         const int16_t current_ca =
@@ -111,21 +113,19 @@ int main(int argc, char** argv) {
         if (current_ca > OVER_CURRENT_CA) hw_faults |= FAULT_OVER_CURRENT;
         if (voltage_cv < UNDERVOLTAGE_CV) hw_faults |= FAULT_UNDERVOLTAGE;
         ctl.updateFaults(hw_faults, drv.health());
-        ctl.updateMeasured(
-            scaledFromMps((feedback.left().measured_mps +
-                           feedback.right().measured_mps) / 2.0f),
-            steer_fb);
+        ctl.updateMeasured(driveFromWheels(left_measured, right_measured),
+                           rotation_fb);
         ctl.updateFeedback(
             ef.last_update_ms,
             ef.rpm >= -ENCODER_MAX_RPM && ef.rpm <= ENCODER_MAX_RPM,
-            sf.last_update_ms,
-            isValidCommand(sf.measured));
+            rf.last_update_ms,
+            isValidCommand(rf.measured));
 
         if (ctl.telemetryDue()) {
             const uint8_t seq = ctl.telemetrySeq();
             uint8_t buf[8];
 
-            TelemetryDriveL dl = ctl.buildDriveL(enc_left, steer_fb);
+            TelemetryDriveL dl = ctl.buildDriveL(enc_left, rotation_fb);
             emitFrame(CAN_ID_TELEM_DRIVE_L, buf, encodeTelemetryDriveL(dl, seq, buf));
 
             TelemetryDriveR dr = ctl.buildDriveR(enc_right);
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
             TelemetryState st = ctl.buildState(drv.health());
             emitFrame(CAN_ID_TELEM_STATE, buf, encodeTelemetryState(st, seq, buf));
 
-            TelemetryCmdEcho ce = ctl.buildCmdEcho(drive, steer);
+            TelemetryCmdEcho ce = ctl.buildCmdEcho(drive, rotate);
             emitFrame(CAN_ID_TELEM_CMD_ECHO, buf, encodeTelemetryCmdEcho(ce, seq, buf));
 
             TelemetryFeedback fb = ctl.buildFeedback();
@@ -146,11 +146,10 @@ int main(int argc, char** argv) {
             if (verbose) {
                 std::fprintf(stderr,
                              "drive: %-12s ack=%3u cmd=(%+5d,%+5d) "
-                             "out=(L%+5d R%+5d S%+5d) pwm=(%4u %4u %4u) %s\n",
+                             "out=(L%+5d R%+5d rot%+5d) pwm=(%4u %4u) %s\n",
                              cmdStatusName(ctl.commandStatus()), ce.ack_seq,
-                             drive, steer, out.left_effort, out.right_effort,
-                             out.steer_effort, out.left_pwm_us, out.right_pwm_us,
-                             out.steer_pwm_us,
+                             drive, rotate, out.left_effort, out.right_effort,
+                             out.rotate_effort, out.left_pwm_us, out.right_pwm_us,
                              out.energized ? "ENERGIZED" : "neutral");
                 std::fprintf(stderr,
                              "feedback: t=%lums dt=%lums  "

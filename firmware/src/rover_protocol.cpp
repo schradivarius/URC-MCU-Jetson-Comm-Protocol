@@ -164,13 +164,13 @@ size_t faultNames(uint16_t bitmask, const char** out, size_t cap) {
         FAULT_COMM_TIMEOUT, FAULT_OVER_CURRENT, FAULT_ESTOP_ACTIVE,
         FAULT_ENCODER_FAULT, FAULT_UNDERVOLTAGE, FAULT_FIRMWARE_FAULT,
         FAULT_PROTOCOL_ERROR, FAULT_C2_LINK_LOST, FAULT_SEQ_GAP, FAULT_CRC_ERROR,
-        FAULT_CMD_SOURCE, FAULT_STALE_FEEDBACK, FAULT_STEERING_FAULT,
+        FAULT_CMD_SOURCE, FAULT_STALE_FEEDBACK, FAULT_ROTATION_FAULT,
     };
     static const char* names[] = {
         "COMM_TIMEOUT", "OVER_CURRENT", "ESTOP_ACTIVE",
         "ENCODER_FAULT", "UNDERVOLTAGE", "FIRMWARE_FAULT",
         "PROTOCOL_ERROR", "C2_LINK_LOST", "SEQ_GAP", "CRC_ERROR",
-        "CMD_SOURCE", "STALE_FEEDBACK", "STEERING_FAULT",
+        "CMD_SOURCE", "STALE_FEEDBACK", "ROTATION_FAULT",
     };
     size_t n = 0;
     for (size_t i = 0; i < sizeof(bits) / sizeof(bits[0]) && n < cap; ++i) {
@@ -194,7 +194,7 @@ const char* decodeResultName(DecodeResult r) {
 
 uint8_t encodeControl(const ControlMsg& msg, uint8_t* buf) {
     putI16(buf + 0, msg.drive_cmd);
-    putI16(buf + 2, msg.steer_cmd);
+    putI16(buf + 2, msg.rotate_cmd);
     buf[4] = msg.mode;
     uint8_t flags = 0;
     if (msg.stop)            flags |= CTRL_FLAG_STOP;
@@ -224,11 +224,11 @@ DecodeResult decodeControl(uint32_t can_id, const uint8_t* buf, uint8_t len,
     if (!isKnownIndicator(indicator)) return DECODE_BAD_INDICATOR;
 
     const int16_t drive = getI16(buf + 0);
-    const int16_t steer = getI16(buf + 2);
-    if (!isValidCommand(drive) || !isValidCommand(steer)) return DECODE_BAD_RANGE;
+    const int16_t rotate = getI16(buf + 2);
+    if (!isValidCommand(drive) || !isValidCommand(rotate)) return DECODE_BAD_RANGE;
 
     out.drive_cmd        = drive;
-    out.steer_cmd        = steer;
+    out.rotate_cmd       = rotate;
     out.mode             = mode;
     out.stop             = (flags & CTRL_FLAG_STOP) != 0;
     out.autonomy_abort   = (flags & CTRL_FLAG_AUTONOMY_ABORT) != 0;
@@ -242,7 +242,7 @@ DecodeResult decodeControl(uint32_t can_id, const uint8_t* buf, uint8_t len,
 
 uint8_t encodeTelemetryDriveL(const TelemetryDriveL& msg, uint8_t seq, uint8_t* buf) {
     putI32(buf + 0, msg.enc_left);
-    putI16(buf + 4, msg.steer_fb);
+    putI16(buf + 4, msg.rotation_fb);
     return sealFrame(CAN_ID_TELEM_DRIVE_L, seq, buf);
 }
 
@@ -250,8 +250,8 @@ DecodeResult decodeTelemetryDriveL(uint32_t can_id, const uint8_t* buf, uint8_t 
                                    TelemetryDriveL& out, uint8_t& seq_out) {
     DecodeResult r = openFrame(can_id, buf, len, seq_out);
     if (r != DECODE_OK) return r;
-    out.enc_left = getI32(buf + 0);
-    out.steer_fb = getI16(buf + 4);
+    out.enc_left    = getI32(buf + 0);
+    out.rotation_fb = getI16(buf + 4);
     return DECODE_OK;
 }
 
@@ -348,7 +348,7 @@ DecodeResult decodeTelemetryState(uint32_t can_id, const uint8_t* buf, uint8_t l
 
 uint8_t encodeTelemetryCmdEcho(const TelemetryCmdEcho& msg, uint8_t seq, uint8_t* buf) {
     putI16(buf + 0, msg.drive_applied);
-    putI16(buf + 2, msg.steer_applied);
+    putI16(buf + 2, msg.rotate_applied);
     buf[4] = msg.ack_seq;
     buf[5] = msg.status;
     return sealFrame(CAN_ID_TELEM_CMD_ECHO, seq, buf);
@@ -358,16 +358,16 @@ DecodeResult decodeTelemetryCmdEcho(uint32_t can_id, const uint8_t* buf, uint8_t
                                     TelemetryCmdEcho& out, uint8_t& seq_out) {
     DecodeResult r = openFrame(can_id, buf, len, seq_out);
     if (r != DECODE_OK) return r;
-    out.drive_applied = getI16(buf + 0);
-    out.steer_applied = getI16(buf + 2);
-    out.ack_seq       = buf[4];
-    out.status        = buf[5];
+    out.drive_applied  = getI16(buf + 0);
+    out.rotate_applied = getI16(buf + 2);
+    out.ack_seq        = buf[4];
+    out.status         = buf[5];
     return DECODE_OK;
 }
 
 uint8_t encodeTelemetryFeedback(const TelemetryFeedback& msg, uint8_t seq, uint8_t* buf) {
     putU16(buf + 0, msg.encoder_age_ms);
-    putU16(buf + 2, msg.steer_age_ms);
+    putU16(buf + 2, msg.rotation_age_ms);
     buf[4] = msg.cmd_source;
     buf[5] = static_cast<uint8_t>(msg.flags & FB_FLAGS_MASK);
     return sealFrame(CAN_ID_TELEM_FEEDBACK, seq, buf);
@@ -377,10 +377,10 @@ DecodeResult decodeTelemetryFeedback(uint32_t can_id, const uint8_t* buf, uint8_
                                      TelemetryFeedback& out, uint8_t& seq_out) {
     DecodeResult r = openFrame(can_id, buf, len, seq_out);
     if (r != DECODE_OK) return r;
-    out.encoder_age_ms = getU16(buf + 0);
-    out.steer_age_ms   = getU16(buf + 2);
-    out.cmd_source     = buf[4];
-    out.flags          = static_cast<uint8_t>(buf[5] & FB_FLAGS_MASK);
+    out.encoder_age_ms  = getU16(buf + 0);
+    out.rotation_age_ms = getU16(buf + 2);
+    out.cmd_source      = buf[4];
+    out.flags           = static_cast<uint8_t>(buf[5] & FB_FLAGS_MASK);
     return DECODE_OK;
 }
 }
