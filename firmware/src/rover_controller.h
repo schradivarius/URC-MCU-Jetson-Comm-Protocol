@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "rover_protocol.h"
+#include "rover_health.h"  // NEW (Task 7 part 5)
 
 namespace rover {
 typedef uint32_t (*MillisFn)();
@@ -35,6 +36,32 @@ public:
 
     void updateFeedback(uint32_t encoder_update_ms, bool encoder_sane,
                         uint32_t steer_update_ms,  bool steer_sane);
+
+    // NEW (Task 7 part 5): the rover health snapshot (see rover_health.h).
+    // Give it the same fault bits as buildPower(), so everything agrees.
+    RoverHealth health(uint16_t sensor_faults = 0, uint16_t extra_faults = 0) const;
+
+    // NEW: every problem flag that is on right now, all 32 bits.
+    // faultWord() is the first 16 bits of this.
+    uint32_t faultSet(uint16_t sensor_faults = 0, uint16_t extra_faults = 0) const;
+
+    // NEW: the health state (HEALTH_*) of one device, and how old its newest
+    // good data is (FEEDBACK_AGE_UNKNOWN if it has none, or no age applies).
+    uint8_t  deviceHealth(uint8_t device) const;
+    uint16_t deviceAgeMs(uint8_t device) const;
+
+    // NEW: a device driver checks in. Used for GNSS, power, Arm and Science.
+    // Encoders and steering keep using updateFeedback(). Reports for the
+    // Jetson, C2 and the drive stage are ignored: the controller tracks those.
+    void reportDevice(uint8_t device, const DeviceReport& report);
+
+    // NEW: whether the Jetson's program has the USB port open. This is the
+    // "signal from the link" option of question 1 in rover_config.h.
+    void updateJetsonPort(bool open) { jetson_port_open_ = open; }
+
+    // NEW: picks a DISCONNECT_BY_* rule; the default comes from
+    // rover_config.h. Used by tests, and for switching once Systems answers.
+    void setDisconnectRule(uint8_t rule) { disconnect_rule_ = rule; }
 
     uint16_t encoderAgeMs() const;
     uint16_t steerAgeMs() const;
@@ -124,6 +151,8 @@ private:
     bool hardwareFaultActive() const;
     bool faultConditionPresent() const;
     void latchIfFaulted();
+    bool deviceMissing(uint8_t device) const;  // NEW (Task 7 part 5)
+    bool deviceReportsFault(uint8_t device) const;
 
     MillisFn now_ms_;
     uint32_t watchdog_timeout_ms_;
@@ -162,12 +191,15 @@ private:
     int16_t    measured_drive_;
     int16_t    measured_steering_;
 
-    bool       have_encoder_fb_;
-    bool       have_steer_fb_;
-    uint32_t   encoder_update_ms_;
-    uint32_t   steer_update_ms_;
-    bool       encoder_sane_;
-    bool       steer_sane_;
+    // NEW (Task 7 part 5): the latest report from each device that reports
+    // in (encoders and steering included). This replaces the separate
+    // encoder/steering fields, so every device's freshness is tracked the
+    // same way, in one place. The Jetson, C2 and drive entries stay unused:
+    // their state comes from the controller's own fields.
+    bool         device_reported_[DEVICE_COUNT];
+    DeviceReport device_report_[DEVICE_COUNT];
+    bool         jetson_port_open_;
+    uint8_t      disconnect_rule_;
 
     uint8_t    c2_fault_policy_;  // NEW (Task 6 E)
     bool       c2_fault_held_;    // NEW: C2 lost while AUTONOMOUS, kept until SAFE

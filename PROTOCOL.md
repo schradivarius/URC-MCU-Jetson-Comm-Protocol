@@ -1472,6 +1472,82 @@ Like `rover_protocol.*` and `rover_controller.*` it is pure C++ with no
 Arduino dependency, so `tests/cpp/test_drive.cpp` exercises it natively and
 `tools/rover_sim` links the same source the Teensy compiles.
 
+### 5.6 The rover health snapshot (Task 7 part 5)
+
+**Nothing on the wire changes here, and `PROTOCOL_VERSION` stays 10.** This
+section describes a structure inside the firmware. The Jetson keeps receiving
+exactly the bytes it received before.
+
+`firmware/src/rover_health.h` defines one picture of how healthy the rover is,
+and `RoverController::health()` fills it in. Safety, telemetry and diagnostics
+read the same picture, so they cannot disagree. It has three parts:
+
+1. **One health state per device**, from the same list for all of them:
+
+   | State | Meaning |
+   |---|---|
+   | `NOT_INITIALIZED` | Nothing heard from it since power-on |
+   | `HEALTHY` | Recent data, and the data makes sense |
+   | `STALE` | Its data stopped arriving a short while ago |
+   | `DISCONNECTED` | Its data has been missing a long time, or the link says it is gone |
+   | `DEGRADED` | Still working, but not fully (e.g. some Jetson messages lost) |
+   | `FAULT` | It sends data that makes no sense, or says it is broken |
+
+   The devices are the Jetson, the base-station link (C2), the drive stage,
+   steering, encoders, GNSS, power, Arm and Science. Devices the rover does not
+   have yet (GNSS, power, Arm, Science) show `NOT_INITIALIZED` and raise
+   nothing until a driver starts reporting for them (`*_FITTED` in
+   `rover_config.h`).
+
+2. **A 32-bit list of problem flags.** Several can be on at once. Bits 0–15 are
+   the existing `fault_status` bits of `TELEM_POWER` (§3.4), unchanged.
+   Bits 16 and up are new and stay inside the firmware for now:
+
+   | Flag | Value | Level | Means |
+   |---|---|---|---|
+   | `JETSON_LINK_LOST` | `0x00010000` | FAULT | Not hearing from the Jetson. Kept apart from `COMM_TIMEOUT` (Task 7 part 4) |
+   | `ENCODER_STALE` | `0x00020000` | DEGRADED | Encoder data late or missing (`STALE_FEEDBACK` covers both channels) |
+   | `STEERING_STALE` | `0x00040000` | DEGRADED | Steering data late or missing |
+   | `GNSS_STALE` | `0x00080000` | DEGRADED | GPS data late or missing |
+   | `INVALID_FEEDBACK` | `0x00100000` | DEGRADED | A device sent nonsense, or says it is broken |
+   | `ARM_LINK_LOST` | `0x00200000` | DEGRADED | Not hearing from the Arm |
+   | `SCIENCE_LINK_LOST` | `0x00400000` | DEGRADED | Not hearing from the Science module |
+   | `POWER_SYSTEM` | `0x00800000` | FAULT | Power monitor missing, broken, or sending nonsense |
+   | `DRIVE_STAGE` | `0x01000000` | FAULT | The motor output stage says it is broken |
+
+   The levels of bits 0–15 are the ones Systems agreed for v0.10 (§3.8). The
+   levels of the new flags for the Jetson and the drive stage match what the
+   status already reported for them. The levels for GNSS, power, Arm and
+   Science are provisional. Losing the Arm or Science module is only
+   `DEGRADED`, so the rover keeps driving.
+
+3. **The rest of the rover's state:** mode, active command source, command
+   age, E-stop (`CLEAR`, `PRESSED`, or `LATCHED` until the operator sends
+   `SAFE`), the SAFE/DEGRADED/FAULT status, and the age of every device's
+   newest good data. The flags are split into `warnings` (DEGRADED level) and
+   `faults` (FAULT level).
+
+`faultWord()` and `safetyStatus()` now both come from the same 32-bit list:
+the fault word is its first 16 bits, and the status is its worst level.
+`the_new_status_rule_matches_the_old_one_for_every_16_bit_word` checks every
+possible 16-bit value. The new flags can only change the status once a GNSS,
+power, Arm or Science driver starts reporting, or the Jetson's USB port closes.
+So for the devices the rover has today, nothing the Jetson reads changes.
+
+**Two questions are waiting on Systems.** Each one is a single setting today,
+so the answer is a small change:
+
+- **What separates `STALE` from `DISCONNECTED`?** A second, longer time limit
+  (`*_DISCONNECT_MS`), or a signal from the link itself, such as the Jetson's
+  USB port closing (`RoverController::updateJetsonPort()`)?
+  `DISCONNECT_RULE` picks `DISCONNECT_BY_TIME`, `_BY_LINK` or `_BY_EITHER`.
+  Until Systems answers it is `_BY_EITHER`, which never reports
+  `DISCONNECTED` later than either answer would.
+- **Is a wider fault word acceptable on the Jetson side?** The 16-bit word has
+  3 free bits and the list above needs 9. If yes, telemetry sends all 32 bits.
+  If no, it keeps the 16-bit word and sends each device's health state instead.
+  Either way only the telemetry frame changes (Task 7 part 6), not this list.
+
 ## 6. Configuration constants
 
 Every value in this section lives in **`firmware/src/rover_config.h`**,
@@ -1521,6 +1597,9 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 | `PWM_NEUTRAL_US` | 1500 | Servo/ESC neutral pulse width (§5.4) |
 | `PWM_SPAN_US` | 500 | Full scale either side of neutral, so `CMD_MIN..CMD_MAX` maps onto 1000–2000 µs |
 | `C2_AUTONOMY_FAULT_POLICY` | `C2_FAULT_HOLD_UNTIL_SAFE` | **v0.10, pending Systems.** Whether the safety status stays `FAULT` after a base-station link lost in `AUTONOMOUS` comes back (§3.8). Reporting only (C++ only) |
+| `DISCONNECT_RULE` | `DISCONNECT_BY_EITHER` | **Pending Systems.** What turns a device from `STALE` into `DISCONNECTED`: a longer time limit, a signal from the link, or whichever comes first (§5.6). Reporting only (C++ only) |
+| `*_STALE_MS`, `*_DISCONNECT_MS` | see `rover_config.h` | Provisional time limits for each device in the health snapshot. The Jetson and the feedback channels go `STALE` at the existing `WATCHDOG_TIMEOUT_MS` and `FEEDBACK_STALE_MS` (§5.6, C++ only) |
+| `GNSS_FITTED`, `POWER_FITTED`, `ARM_FITTED`, `SCIENCE_FITTED` | `false` | Whether the rover has that device yet. If it does and the device never reports, that counts as a problem (§5.6, C++ only) |
 
 ## 7. Demonstration and tests — no hardware required
 
@@ -1652,6 +1731,11 @@ Verified to fail on an injected endianness change.
 
 ## 9. Known placeholders
 
+- **The health snapshot's new flags are not sent to the Jetson yet** (§5.6).
+  They wait on Systems: is a wider fault word acceptable, or should the
+  per-device detail travel as each device's health state? Also pending: what
+  separates `STALE` from `DISCONNECTED`, and the time limits and levels for
+  GNSS, power, Arm and Science.
 - **`drive_cmd`/`steer_cmd` scaling** is unitless ±1000; expect real units once
   motors and steering geometry are chosen.
 - **Two encoders and one aggregate current reading.** A 6-wheel rover needs

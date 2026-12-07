@@ -54,6 +54,7 @@ firmware/                    C++ — runs on the Teensy 4.1
   src/rover_config.h           every protocol + timing constant ─┐
   src/rover_protocol.*         message definitions + codec       │
   src/rover_controller.*       command/safety state machine      │ pure C++,
+  src/rover_health.*           rover health snapshot + fault list│
   src/rover_drive.*            drive/steering output stage       │ no Arduino
   src/rover_drive_sim.*        simulated drivetrain (lags)       │
   src/rover_encoder.*          simulated wheel encoders          │

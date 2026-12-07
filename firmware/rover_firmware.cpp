@@ -209,6 +209,9 @@ void loop() {
     wdt.feed();
 
     linkPoll();
+    // NEW (Task 7 part 5): tell the health snapshot whether the Jetson's
+    // program has the USB port open (true while it does).
+    ctl->updateJetsonPort(static_cast<bool>(Serial));
     estop_input.update(estopRawActive(), millis());
     ctl->updateEstop(estop_input.active());
 

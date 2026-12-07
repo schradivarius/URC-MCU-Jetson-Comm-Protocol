@@ -22,6 +22,18 @@ static uint32_t realMillis() {
         duration_cast<milliseconds>(steady_clock::now() - g_start).count());
 }
 
+// NEW (Task 7 part 5): the mode as a word, for the health line below.
+static const char* modeText(uint8_t mode) {
+    switch (mode) {
+        case MODE_SAFE:       return "SAFE";
+        case MODE_TELEOP:     return "TELEOP";
+        case MODE_AUTONOMOUS: return "AUTONOMOUS";
+        case MODE_FAULT:      return "FAULT";
+        case MODE_ESTOP:      return "ESTOP";
+    }
+    return "UNKNOWN";
+}
+
 static void emitFrame(uint32_t id, const uint8_t* buf, uint8_t len) {
     std::printf("%03x ", id);
     for (uint8_t i = 0; i < len; ++i) std::printf("%02x", buf[i]);
@@ -166,6 +178,20 @@ int main(int argc, char** argv) {
                              (long)feedback.left().encoder_ticks, feedback.left().ticks_per_s,
                              feedback.right().commanded_mps, feedback.right().measured_mps,
                              (long)feedback.right().encoder_ticks, feedback.right().ticks_per_s);
+
+                // NEW (Task 7 part 5): the health snapshot, written out in words.
+                const RoverHealth h = ctl.health(hw_faults);
+                std::fprintf(stderr, "health: status=%s mode=%s source=%s estop=%s",
+                             safetyStatusName(h.status), modeText(h.mode),
+                             cmdSourceName(h.cmd_source), estopStateName(h.estop));
+                for (uint8_t d = 0; d < DEVICE_COUNT; ++d) {
+                    std::fprintf(stderr, " %s=%s", deviceName(d), healthStateName(h.device[d]));
+                }
+                const char* names[40];
+                const size_t n = healthFaultNames(h.active(), names, 40);
+                std::fprintf(stderr, " problems=");
+                for (size_t i = 0; i < n; ++i) std::fprintf(stderr, "%s%s", i ? "," : "", names[i]);
+                std::fprintf(stderr, "%s\n", n ? "" : "none");
             }
         }
     }

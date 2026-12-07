@@ -33,12 +33,8 @@ RoverController::RoverController(MillisFn now_ms,
       frames_lost_estimate_(0),
       measured_drive_(0),
       measured_steering_(0),
-      have_encoder_fb_(false),
-      have_steer_fb_(false),
-      encoder_update_ms_(0),
-      steer_update_ms_(0),
-      encoder_sane_(false),
-      steer_sane_(false),
+      jetson_port_open_(true),           // NEW (Task 7 part 5): assume open until told otherwise
+      disconnect_rule_(DISCONNECT_RULE),
       c2_fault_policy_(C2_AUTONOMY_FAULT_POLICY),
       c2_fault_held_(false) {
     last_control_.drive_cmd         = 0;
@@ -51,6 +47,12 @@ RoverController::RoverController(MillisFn now_ms,
     last_control_.c2_lost           = true;
     last_control_.from_autonomy     = false;
     last_control_.seq               = 0;
+
+    // NEW (Task 7 part 5): no device has reported yet.
+    for (uint8_t d = 0; d < DEVICE_COUNT; ++d) {
+        device_reported_[d] = false;
+        device_report_[d]   = DeviceReport{0, false, true, false};
+    }
 }
 
 bool RoverController::ingestFrame(uint32_t can_id, const uint8_t* buf, uint8_t len) {
@@ -270,7 +272,10 @@ uint8_t RoverController::safetyStatus(uint16_t sensor_faults, uint16_t extra_fau
     if (hardwareFaultActive())                      return SAFETY_STATUS_FAULT;  // over-current, drive stage fault
     if (faultHeld())                                return SAFETY_STATUS_FAULT;  // C2 lost in AUTONOMOUS, until SAFE
 
-    const uint8_t from_bits = faultWordStatus(faultWord(sensor_faults, extra_faults));
+    // NEW (Task 7 part 5): reads the full 32-bit list, so problems that are
+    // not on the wire yet (Arm, Science, GPS...) still count. For the first
+    // 16 bits this gives exactly the same answer as before.
+    const uint8_t from_bits = faultSetStatus(faultSet(sensor_faults, extra_faults));
     if (from_bits != SAFETY_STATUS_SAFE) return from_bits;
 
     if (jetsonLinkState() == LINK_DEGRADED || hw_health_ == CTRL_HEALTH_DEGRADED) {
@@ -279,8 +284,17 @@ uint8_t RoverController::safetyStatus(uint16_t sensor_faults, uint16_t extra_fau
     return SAFETY_STATUS_SAFE;
 }
 
+// NEW (Task 7 part 5): the 16-bit word the Jetson gets is now just the first
+// 16 bits of the full list, so the two can never disagree.
 uint16_t RoverController::faultWord(uint16_t sensor_faults, uint16_t extra_faults) const {
-    uint16_t faults = static_cast<uint16_t>(sensor_faults | extra_faults);
+    return wireFaultWord(faultSet(sensor_faults, extra_faults));
+}
+
+// NEW (Task 7 part 5): the one place every problem flag is decided. This used
+// to be the body of faultWord(); the lines marked NEW below are added.
+uint32_t RoverController::faultSet(uint16_t sensor_faults, uint16_t extra_faults) const {
+    uint32_t faults = static_cast<uint16_t>(sensor_faults | extra_faults);
+    faults |= hw_faults_;  // NEW: what the hardware reported, even if the caller didn't pass it again
     if (watchdogTripped()) faults |= FAULT_COMM_TIMEOUT;
     if (estop_active_ || estop_latched_) faults |= FAULT_ESTOP_ACTIVE;
     faults |= latched_faults_;
@@ -292,6 +306,21 @@ uint16_t RoverController::faultWord(uint16_t sensor_faults, uint16_t extra_fault
     if (seq_gap_)          faults |= FAULT_SEQ_GAP;
     if (c2LinkState() == LINK_LOST) faults |= FAULT_C2_LINK_LOST;
     if (sourceMismatch()) faults |= FAULT_CMD_SOURCE;
+
+    // NEW (Task 7 part 5): flags that only exist in the full 32-bit list.
+    if (deviceMissing(DEVICE_JETSON))    faults |= FAULT_JETSON_LINK_LOST;
+    if (encoderStale())                  faults |= FAULT_ENCODER_STALE;
+    if (steerStale())                    faults |= FAULT_STEERING_STALE;
+    if (deviceMissing(DEVICE_GNSS))      faults |= FAULT_GNSS_STALE;
+    if (deviceMissing(DEVICE_ARM))       faults |= FAULT_ARM_LINK_LOST;
+    if (deviceMissing(DEVICE_SCIENCE))   faults |= FAULT_SCIENCE_LINK_LOST;
+    if (deviceMissing(DEVICE_POWER) || deviceReportsFault(DEVICE_POWER)) {
+        faults |= FAULT_POWER_SYSTEM;
+    }
+    if (hw_health_ == CTRL_HEALTH_FAULT) faults |= FAULT_DRIVE_STAGE;
+    for (uint8_t d = 0; d < DEVICE_COUNT; ++d) {
+        if (deviceReportsFault(d)) faults |= FAULT_INVALID_FEEDBACK;
+    }
     return faults;
 }
 
@@ -374,44 +403,118 @@ void RoverController::updateMeasured(int16_t drive, int16_t steer) {
     measured_steering_ = steer;
 }
 
+// NEW (Task 7 part 5): encoders and steering are now two entries in the same
+// device table as everything else. The functions below keep their old names
+// and give the same answers as before.
 void RoverController::updateFeedback(uint32_t encoder_update_ms, bool encoder_sane,
                                      uint32_t steer_update_ms,  bool steer_sane) {
-    encoder_update_ms_ = encoder_update_ms;
-    steer_update_ms_   = steer_update_ms;
-    encoder_sane_      = encoder_sane;
-    steer_sane_        = steer_sane;
-    have_encoder_fb_   = true;
-    have_steer_fb_     = true;
+    reportDevice(DEVICE_ENCODER,  DeviceReport{encoder_update_ms, encoder_sane, true, false});
+    reportDevice(DEVICE_STEERING, DeviceReport{steer_update_ms,   steer_sane,   true, false});
 }
 
-uint16_t RoverController::encoderAgeMs() const {
-    if (!have_encoder_fb_) return FEEDBACK_AGE_UNKNOWN;
-    return clampFeedbackAgeMs(
-        static_cast<int64_t>(now_ms_() - encoder_update_ms_));
-}
+uint16_t RoverController::encoderAgeMs() const { return deviceAgeMs(DEVICE_ENCODER); }
+uint16_t RoverController::steerAgeMs() const   { return deviceAgeMs(DEVICE_STEERING); }
 
-uint16_t RoverController::steerAgeMs() const {
-    if (!have_steer_fb_) return FEEDBACK_AGE_UNKNOWN;
-    return clampFeedbackAgeMs(
-        static_cast<int64_t>(now_ms_() - steer_update_ms_));
-}
-
-bool RoverController::encoderStale() const {
-    if (!have_encoder_fb_) return true;
-    return (now_ms_() - encoder_update_ms_) >= FEEDBACK_STALE_MS;
-}
-
-bool RoverController::steerStale() const {
-    if (!have_steer_fb_) return true;
-    return (now_ms_() - steer_update_ms_) >= FEEDBACK_STALE_MS;
-}
+bool RoverController::encoderStale() const { return deviceMissing(DEVICE_ENCODER); }
+bool RoverController::steerStale() const   { return deviceMissing(DEVICE_STEERING); }
 
 bool RoverController::encoderInvalid() const {
-    return have_encoder_fb_ && !encoder_sane_;
+    return device_reported_[DEVICE_ENCODER] && !device_report_[DEVICE_ENCODER].data_valid;
 }
 
 bool RoverController::steerInvalid() const {
-    return have_steer_fb_ && !steer_sane_;
+    return device_reported_[DEVICE_STEERING] && !device_report_[DEVICE_STEERING].data_valid;
+}
+
+// ---------------------------------------------------------------------------
+// NEW (Task 7 part 5): device health and the health snapshot
+// ---------------------------------------------------------------------------
+
+void RoverController::reportDevice(uint8_t device, const DeviceReport& report) {
+    if (device >= DEVICE_COUNT) return;
+    // The controller tracks these three itself, so a report for them is ignored.
+    if (device == DEVICE_JETSON || device == DEVICE_C2 || device == DEVICE_DRIVE) return;
+    device_reported_[device] = true;
+    device_report_[device]   = report;
+}
+
+uint8_t RoverController::deviceHealth(uint8_t device) const {
+    switch (device) {
+        case DEVICE_JETSON: {
+            // The Jetson goes through the same rule as every other device.
+            // It goes STALE when the command watchdog trips, and DEGRADED
+            // while recent messages were lost or damaged.
+            DeviceLimits limits = deviceLimits(DEVICE_JETSON);
+            limits.stale_ms = watchdog_timeout_ms_;  // this controller's own watchdog
+            const DeviceReport report{last_control_ms_, true, jetson_port_open_, false};
+            const uint8_t state = classifyDevice(have_control_, report, limits,
+                                                 now_ms_(), disconnect_rule_);
+            if (state == HEALTH_HEALTHY && recentlyDegraded()) return HEALTH_DEGRADED;
+            return state;
+        }
+        case DEVICE_C2:
+            // We only know about the base station through the Jetson.
+            if (!have_control_)        return HEALTH_NOT_INITIALIZED;
+            if (watchdogTripped())     return HEALTH_STALE;         // our news about it is old
+            if (last_control_.c2_lost) return HEALTH_DISCONNECTED;  // the Jetson says it is gone
+            return HEALTH_HEALTHY;
+        case DEVICE_DRIVE:
+            // The drive stage tells us its own state every loop.
+            switch (hw_health_) {
+                case CTRL_HEALTH_OK:       return HEALTH_HEALTHY;
+                case CTRL_HEALTH_DEGRADED: return HEALTH_DEGRADED;
+                case CTRL_HEALTH_FAULT:    return HEALTH_FAULT;
+            }
+            return HEALTH_NOT_INITIALIZED;
+        default:
+            if (device >= DEVICE_COUNT) return HEALTH_NOT_INITIALIZED;
+            return classifyDevice(device_reported_[device], device_report_[device],
+                                  deviceLimits(device), now_ms_(), disconnect_rule_);
+    }
+}
+
+uint16_t RoverController::deviceAgeMs(uint8_t device) const {
+    // The base station's news arrives with the Jetson's, so it is just as old.
+    if (device == DEVICE_JETSON || device == DEVICE_C2) return jetsonAgeMs();
+    if (device >= DEVICE_COUNT || !device_reported_[device]) return FEEDBACK_AGE_UNKNOWN;
+    return clampFeedbackAgeMs(
+        static_cast<int64_t>(now_ms_() - device_report_[device].last_update_ms));
+}
+
+// We are not hearing from it: STALE, DISCONNECTED, or never heard from even
+// though the rover has it.
+bool RoverController::deviceMissing(uint8_t device) const {
+    return healthMeansMissing(deviceHealth(device), deviceLimits(device).fitted);
+}
+
+// It reported, and either its data makes no sense or it says it is broken.
+bool RoverController::deviceReportsFault(uint8_t device) const {
+    if (device >= DEVICE_COUNT || !device_reported_[device]) return false;
+    const DeviceReport& r = device_report_[device];
+    return !r.data_valid || r.device_fault;
+}
+
+RoverHealth RoverController::health(uint16_t sensor_faults, uint16_t extra_faults) const {
+    RoverHealth h;
+    h.mode       = activeMode();
+    h.cmd_source = commandSource();
+    h.cmd_age_ms = cmdAgeMs();
+    h.status     = safetyStatus(sensor_faults, extra_faults);
+
+    if (estop_active_)       h.estop = ESTOP_STATE_PRESSED;
+    else if (estop_latched_) h.estop = ESTOP_STATE_LATCHED;
+    else                     h.estop = ESTOP_STATE_CLEAR;
+
+    for (uint8_t d = 0; d < DEVICE_COUNT; ++d) {
+        h.device[d]        = deviceHealth(d);
+        h.device_age_ms[d] = deviceAgeMs(d);
+    }
+
+    // Split the flags into warnings (DEGRADED level) and faults (FAULT level).
+    const uint32_t all = faultSet(sensor_faults, extra_faults);
+    h.warnings = all & ALL_DEGRADED_LEVEL_BITS;
+    h.faults   = all & ~ALL_DEGRADED_LEVEL_BITS;
+    return h;
 }
 
 uint8_t RoverController::commandSource() const {
