@@ -41,27 +41,19 @@ public:
     // Give it the same fault bits as buildPower(), so everything agrees.
     RoverHealth health(uint16_t sensor_faults = 0, uint16_t extra_faults = 0) const;
 
-    // NEW: every problem flag that is on right now, all 32 bits.
-    // faultWord() is the first 16 bits of this.
-    uint32_t faultSet(uint16_t sensor_faults = 0, uint16_t extra_faults = 0) const;
-
     // NEW: the health state (HEALTH_*) of one device, and how old its newest
     // good data is (FEEDBACK_AGE_UNKNOWN if it has none, or no age applies).
     uint8_t  deviceHealth(uint8_t device) const;
     uint16_t deviceAgeMs(uint8_t device) const;
 
     // NEW: a device driver checks in. Used for GNSS, power, Arm and Science.
-    // Encoders and steering keep using updateFeedback(). Reports for the
+    // Encoders and steering use updateFeedback() today. Reports for the
     // Jetson, C2 and the drive stage are ignored: the controller tracks those.
     void reportDevice(uint8_t device, const DeviceReport& report);
 
-    // NEW: whether the Jetson's program has the USB port open. This is the
-    // "signal from the link" option of question 1 in rover_config.h.
+    // NEW: whether the Jetson's program has the USB port open. A closed port
+    // is a physical block, so the Jetson shows DISCONNECTED straight away.
     void updateJetsonPort(bool open) { jetson_port_open_ = open; }
-
-    // NEW: picks a DISCONNECT_BY_* rule; the default comes from
-    // rover_config.h. Used by tests, and for switching once Systems answers.
-    void setDisconnectRule(uint8_t rule) { disconnect_rule_ = rule; }
 
     uint16_t encoderAgeMs() const;
     uint16_t steerAgeMs() const;
@@ -151,8 +143,7 @@ private:
     bool hardwareFaultActive() const;
     bool faultConditionPresent() const;
     void latchIfFaulted();
-    bool deviceMissing(uint8_t device) const;  // NEW (Task 7 part 5)
-    bool deviceReportsFault(uint8_t device) const;
+    uint8_t devicesStatus() const;  // NEW (Task 7 part 5): the worst level any device causes
 
     MillisFn now_ms_;
     uint32_t watchdog_timeout_ms_;
@@ -199,7 +190,7 @@ private:
     bool         device_reported_[DEVICE_COUNT];
     DeviceReport device_report_[DEVICE_COUNT];
     bool         jetson_port_open_;
-    uint8_t      disconnect_rule_;
+    uint32_t     jetson_heard_ms_;  // when ANY frame last came from the Jetson, even a rejected one
 
     uint8_t    c2_fault_policy_;  // NEW (Task 6 E)
     bool       c2_fault_held_;    // NEW: C2 lost while AUTONOMOUS, kept until SAFE

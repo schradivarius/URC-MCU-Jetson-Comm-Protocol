@@ -187,9 +187,9 @@ int main(int argc, char** argv) {
                 for (uint8_t d = 0; d < DEVICE_COUNT; ++d) {
                     std::fprintf(stderr, " %s=%s", deviceName(d), healthStateName(h.device[d]));
                 }
-                const char* names[40];
-                const size_t n = healthFaultNames(h.active(), names, 40);
-                std::fprintf(stderr, " problems=");
+                const char* names[16];
+                const size_t n = faultNames(h.faultWord(), names, 16);
+                std::fprintf(stderr, " faults=");
                 for (size_t i = 0; i < n; ++i) std::fprintf(stderr, "%s%s", i ? "," : "", names[i]);
                 std::fprintf(stderr, "%s\n", n ? "" : "none");
             }

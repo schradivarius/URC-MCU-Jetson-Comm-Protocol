@@ -60,41 +60,21 @@ static const uint8_t C2_AUTONOMY_FAULT_POLICY = C2_FAULT_HOLD_UNTIL_SAFE;
 
 // ---------------------------------------------------------------------------
 // NEW (Task 7 part 5): settings for the rover health snapshot (rover_health.h).
-// All numbers here are PROVISIONAL: picked as sensible starting points, not
-// measured on the real rover.
 // ---------------------------------------------------------------------------
 
-// WAITING ON SYSTEMS (question 1): what turns a device from STALE ("its data
-// is late") into DISCONNECTED ("it is gone")?
-//   DISCONNECT_BY_TIME    a second, longer time limit (the *_DISCONNECT_MS below)
-//   DISCONNECT_BY_LINK    only a signal from the link itself, for example the
-//                         Jetson's USB port being closed
-//   DISCONNECT_BY_EITHER  whichever of the two happens first
-// Until Systems answers we use EITHER, because it never says DISCONNECTED
-// later than either of the other two answers would.
-enum : uint8_t {
-    DISCONNECT_BY_TIME   = 0,
-    DISCONNECT_BY_LINK   = 1,
-    DISCONNECT_BY_EITHER = 2,
-};
-static const uint8_t DISCONNECT_RULE = DISCONNECT_BY_EITHER;
-
-// How long each device may go without sending good data.
-// It becomes STALE after the first limit and DISCONNECTED after the second.
-// The Jetson goes STALE when the command watchdog trips
-// (DEFAULT_WATCHDOG_TIMEOUT_MS); encoders and steering go STALE after
-// FEEDBACK_STALE_MS. Both of those limits already existed.
-static const uint32_t JETSON_DISCONNECT_MS   = 1000;
-static const uint32_t ENCODER_DISCONNECT_MS  = 1000;
-static const uint32_t STEERING_DISCONNECT_MS = 1000;
-static const uint32_t GNSS_STALE_MS          = 2000;  // GPS updates only 1-10 times a second
-static const uint32_t GNSS_DISCONNECT_MS     = 5000;
-static const uint32_t POWER_STALE_MS         = 500;
-static const uint32_t POWER_DISCONNECT_MS    = 2000;
-static const uint32_t ARM_STALE_MS           = 500;
-static const uint32_t ARM_DISCONNECT_MS      = 2000;
-static const uint32_t SCIENCE_STALE_MS       = 500;
-static const uint32_t SCIENCE_DISCONNECT_MS  = 2000;
+// How long each device may go without NEW data before we look closer.
+// What happens then depends on what stopped (CONFIRMED by Systems):
+//   * it still answers, but with old or repeated data   -> STALE
+//   * nothing at all is getting through                 -> DISCONNECTED
+// So there is one time limit per device. STALE and DISCONNECTED differ in
+// what stopped, not in how long it has been.
+// The Jetson uses the command watchdog (DEFAULT_WATCHDOG_TIMEOUT_MS), and
+// encoders and steering use FEEDBACK_STALE_MS; both already existed.
+// The numbers below are PROVISIONAL: sensible starting points, not measured.
+static const uint32_t GNSS_STALE_MS    = 2000;  // GPS updates only 1-10 times a second
+static const uint32_t POWER_STALE_MS   = 500;
+static const uint32_t ARM_STALE_MS     = 500;
+static const uint32_t SCIENCE_STALE_MS = 500;
 
 // Which of the newer devices are actually on the rover today. If a device is
 // fitted but has never sent anything, that counts as a problem. If it is not

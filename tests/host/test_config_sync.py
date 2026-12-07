@@ -44,13 +44,10 @@ FRAME_GEOMETRY = ("FRAME_DLC", "FRAME_PAYLOAD", "FRAME_SEQ_OFFSET",
 
 FIRMWARE_ONLY = ("HW_WATCHDOG_MS", "OVER_CURRENT_CA", "UNDERVOLTAGE_CV",
                  "C2_FAULT_HOLD_UNTIL_SAFE", "C2_FAULT_CLEAR_WITH_LINK",
-                 # NEW (Task 7 part 5): the health snapshot's settings. None of
-                 # them go on the wire, so the Jetson does not need a copy.
-                 "DISCONNECT_BY_TIME", "DISCONNECT_BY_LINK", "DISCONNECT_BY_EITHER",
-                 "JETSON_DISCONNECT_MS", "ENCODER_DISCONNECT_MS",
-                 "STEERING_DISCONNECT_MS", "GNSS_STALE_MS", "GNSS_DISCONNECT_MS",
-                 "POWER_STALE_MS", "POWER_DISCONNECT_MS", "ARM_STALE_MS",
-                 "ARM_DISCONNECT_MS", "SCIENCE_STALE_MS", "SCIENCE_DISCONNECT_MS")
+                 # NEW (Task 7 part 5): the health snapshot's time limits. None
+                 # of them go on the wire, so the Jetson does not need a copy.
+                 "GNSS_STALE_MS", "POWER_STALE_MS", "ARM_STALE_MS",
+                 "SCIENCE_STALE_MS")
 
 
 def cpp_constants():
