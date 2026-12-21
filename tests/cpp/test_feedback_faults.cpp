@@ -1,7 +1,7 @@
 #include "../../firmware/src/rover_controller.h"
 #include "../../firmware/src/rover_encoder.h"
 #include "../../firmware/src/rover_feedback_faults.h"
-#include "../../firmware/src/rover_steer_sim.h"
+#include "../../firmware/src/rover_rotation.h"
 #include "test_framework.h"
 
 using namespace rover;
@@ -12,23 +12,23 @@ static uint32_t fakeMillis() { return g_now; }
 struct Rig {
     RoverController ctl;
     SimulatedEncoder enc;
-    SteerSim steer;
+    RotationTracker rotation;
     FeedbackFaultInjector faults;
 
     Rig() : ctl(fakeMillis, 300, 50), seq_(0), commanding_(false),
-            drive_cmd_(0), steer_cmd_(0) { g_now = 1000; }
+            drive_cmd_(0), rotate_cmd_(0) { g_now = 1000; }
 
-    void command(int16_t drive, int16_t steer) {
+    void command(int16_t drive, int16_t rotate) {
         commanding_ = true;
         drive_cmd_  = drive;
-        steer_cmd_  = steer;
+        rotate_cmd_ = rotate;
         send(MODE_TELEOP, 0, 0);
-        send(MODE_TELEOP, drive, steer);
+        send(MODE_TELEOP, drive, rotate);
     }
 
-    void send(uint8_t mode, int16_t drive, int16_t steer) {
+    void send(uint8_t mode, int16_t drive, int16_t rotate) {
         ControlMsg m;
-        m.drive_cmd = drive; m.steer_cmd = steer; m.mode = mode;
+        m.drive_cmd = drive; m.rotate_cmd = rotate; m.mode = mode;
         m.stop = false; m.autonomy_abort = false; m.return_request = false;
         m.c2_lost = false; m.from_autonomy = false;
         m.indicator_request = INDICATOR_OFF; m.seq = ++seq_;
@@ -36,48 +36,50 @@ struct Rig {
         ctl.ingestFrame(CAN_ID_CONTROL, buf, encodeControl(m, buf));
     }
 
-    void step(uint32_t ms, int16_t drive_scaled = 300, int16_t steer_target = 0) {
+    void step(uint32_t ms, int16_t drive_scaled = 300, int16_t rotate_target = 0) {
         g_now += ms;
-        if (commanding_) send(MODE_TELEOP, drive_cmd_, steer_cmd_);
+        if (commanding_) send(MODE_TELEOP, drive_cmd_, rotate_cmd_);
         enc.update(drive_scaled, g_now);
-        steer.update(steer_target, g_now);
-        EncoderFeedback e = enc.feedback(g_now);
-        SteerFeedback   s = steer.feedback(g_now);
-        faults.apply(e, s, g_now);
-        last_encoder = e;
-        last_steer   = s;
+        rotation.update(rotate_target,
+                        static_cast<int16_t>(drive_scaled + rotate_target),
+                        static_cast<int16_t>(drive_scaled - rotate_target), g_now);
+        EncoderFeedback  e = enc.feedback(g_now);
+        RotationFeedback rf = rotation.feedback(g_now);
+        faults.apply(e, rf, g_now);
+        last_encoder  = e;
+        last_rotation = rf;
         ctl.updateFeedback(e.last_update_ms,
                            e.rpm >= -ENCODER_MAX_RPM && e.rpm <= ENCODER_MAX_RPM,
-                           s.last_update_ms,
-                           isValidCommand(s.measured));
+                           rf.last_update_ms,
+                           isValidCommand(rf.measured));
     }
 
     void run(uint32_t ms, uint32_t step_ms = 10, int16_t drive = 300,
-             int16_t steer_target = 0) {
-        for (uint32_t t = 0; t < ms; t += step_ms) step(step_ms, drive, steer_target);
+             int16_t rotate_target = 0) {
+        for (uint32_t t = 0; t < ms; t += step_ms) step(step_ms, drive, rotate_target);
     }
 
     EncoderFeedback last_encoder;
-    SteerFeedback   last_steer;
+    RotationFeedback   last_rotation;
 
 private:
     uint8_t seq_;
     bool    commanding_;
     int16_t drive_cmd_;
-    int16_t steer_cmd_;
+    int16_t rotate_cmd_;
 };
 
 static void a_healthy_plant_raises_nothing() {
     Rig r;
     r.run(400);
     CHECK(!r.ctl.encoderStale());
-    CHECK(!r.ctl.steerStale());
+    CHECK(!r.ctl.rotationStale());
     CHECK(!r.ctl.encoderInvalid());
-    CHECK(!r.ctl.steerInvalid());
+    CHECK(!r.ctl.rotationInvalid());
     CHECK_EQ(r.ctl.buildFeedback().flags, static_cast<uint8_t>(0));
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) == 0);
     CHECK((r.ctl.faultWord() & FAULT_ENCODER_FAULT) == 0);
-    CHECK((r.ctl.faultWord() & FAULT_STEERING_FAULT) == 0);
+    CHECK((r.ctl.faultWord() & FAULT_ROTATION_FAULT) == 0);
 }
 
 static void a_frozen_encoder_is_detected_and_reported() {
@@ -94,8 +96,8 @@ static void a_frozen_encoder_is_detected_and_reported() {
     CHECK(r.ctl.encoderAgeMs() >= FEEDBACK_STALE_MS);
     CHECK((r.ctl.buildFeedback().flags & FB_FLAG_ENCODER_STALE) != 0);
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) != 0);
-    CHECK(!r.ctl.steerStale());
-    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_STEER_STALE) == 0);
+    CHECK(!r.ctl.rotationStale());
+    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_ROTATION_STALE) == 0);
 }
 
 static void a_frozen_encoder_recovers_when_the_fault_is_cleared() {
@@ -110,18 +112,18 @@ static void a_frozen_encoder_recovers_when_the_fault_is_cleared() {
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) == 0);
 }
 
-static void frozen_steering_is_detected_and_reported() {
+static void frozen_rotation_feedback_is_detected_and_reported() {
     Rig r;
     r.run(200, 10, 300, 400);
-    r.faults.arm(FB_FAULT_STEER_FROZEN);
+    r.faults.arm(FB_FAULT_ROTATION_FROZEN);
     r.step(10, 300, 400);
-    const int16_t measured_when_frozen = r.last_steer.measured;
+    const int16_t measured_when_frozen = r.last_rotation.measured;
     r.run(400, 10, 300, 400);
 
-    CHECK_EQ(r.last_steer.measured, measured_when_frozen);
-    CHECK(r.ctl.steerStale());
-    CHECK(!r.ctl.steerInvalid());
-    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_STEER_STALE) != 0);
+    CHECK_EQ(r.last_rotation.measured, measured_when_frozen);
+    CHECK(r.ctl.rotationStale());
+    CHECK(!r.ctl.rotationInvalid());
+    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_ROTATION_STALE) != 0);
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) != 0);
     CHECK(!r.ctl.encoderStale());
 }
@@ -141,17 +143,17 @@ static void an_impossible_encoder_value_is_detected_and_reported() {
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) == 0);
 }
 
-static void an_impossible_steering_value_is_detected_and_reported() {
+static void an_impossible_rotation_value_is_detected_and_reported() {
     Rig r;
     r.run(200, 10, 300, 200);
-    r.faults.arm(FB_FAULT_STEER_IMPOSSIBLE);
+    r.faults.arm(FB_FAULT_ROTATION_IMPOSSIBLE);
     r.run(50, 10, 300, 200);
 
-    CHECK(!isValidCommand(r.last_steer.measured));
-    CHECK(r.ctl.steerInvalid());
-    CHECK(!r.ctl.steerStale());
-    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_STEER_INVALID) != 0);
-    CHECK((r.ctl.faultWord() & FAULT_STEERING_FAULT) != 0);
+    CHECK(!isValidCommand(r.last_rotation.measured));
+    CHECK(r.ctl.rotationInvalid());
+    CHECK(!r.ctl.rotationStale());
+    CHECK((r.ctl.buildFeedback().flags & FB_FLAG_ROTATION_INVALID) != 0);
+    CHECK((r.ctl.faultWord() & FAULT_ROTATION_FAULT) != 0);
     CHECK(!r.ctl.encoderInvalid());
 }
 
@@ -162,9 +164,9 @@ static void delayed_feedback_is_detected_and_reported() {
     r.run(600);
 
     CHECK(r.ctl.encoderStale());
-    CHECK(r.ctl.steerStale());
+    CHECK(r.ctl.rotationStale());
     CHECK(!r.ctl.encoderInvalid());
-    CHECK(!r.ctl.steerInvalid());
+    CHECK(!r.ctl.rotationInvalid());
     CHECK((r.ctl.faultWord() & FAULT_STALE_FEEDBACK) != 0);
     CHECK((r.ctl.faultWord() & FAULT_ENCODER_FAULT) == 0);
 }
@@ -212,9 +214,9 @@ static void a_delayed_channel_still_tracks_the_command() {
 }
 
 static void no_injected_failure_stops_the_rover() {
-    const uint8_t faults[] = {FB_FAULT_ENCODER_FROZEN, FB_FAULT_STEER_FROZEN,
+    const uint8_t faults[] = {FB_FAULT_ENCODER_FROZEN, FB_FAULT_ROTATION_FROZEN,
                               FB_FAULT_ENCODER_IMPOSSIBLE,
-                              FB_FAULT_STEER_IMPOSSIBLE, FB_FAULT_DELAYED};
+                              FB_FAULT_ROTATION_IMPOSSIBLE, FB_FAULT_DELAYED};
     for (uint8_t f : faults) {
         Rig r;
         r.command(400, 200);
@@ -224,8 +226,8 @@ static void no_injected_failure_stops_the_rover() {
         r.run(600, 10, 400, 200);
         CHECK(!r.ctl.effectiveStop());
         CHECK_EQ(r.ctl.activeMode(), MODE_TELEOP);
-        int16_t drive = 0, steer = 0;
-        r.ctl.commandedOutputs(drive, steer);
+        int16_t drive = 0, rotate = 0;
+        r.ctl.commandedOutputs(drive, rotate);
         CHECK_EQ(drive, static_cast<int16_t>(400));
     }
 }
@@ -281,9 +283,9 @@ int main() {
     RUN_TEST(a_healthy_plant_raises_nothing);
     RUN_TEST(a_frozen_encoder_is_detected_and_reported);
     RUN_TEST(a_frozen_encoder_recovers_when_the_fault_is_cleared);
-    RUN_TEST(frozen_steering_is_detected_and_reported);
+    RUN_TEST(frozen_rotation_feedback_is_detected_and_reported);
     RUN_TEST(an_impossible_encoder_value_is_detected_and_reported);
-    RUN_TEST(an_impossible_steering_value_is_detected_and_reported);
+    RUN_TEST(an_impossible_rotation_value_is_detected_and_reported);
     RUN_TEST(delayed_feedback_is_detected_and_reported);
     RUN_TEST(a_delayed_channel_is_not_a_frozen_one);
     RUN_TEST(the_delay_is_the_same_however_fast_apply_is_called);

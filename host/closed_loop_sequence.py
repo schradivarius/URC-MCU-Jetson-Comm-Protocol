@@ -149,7 +149,7 @@ def fault_clear(bit, name):
 def feedback_is_fresh():
     def check(s):
         problems = []
-        for field in ("encoder_age_ms", "steer_age_ms"):
+        for field in ("encoder_age_ms", "rotation_age_ms"):
             if s[field] == rp.FEEDBACK_AGE_UNKNOWN:
                 problems.append("%s never reported" % field)
             elif s[field] >= rp.FEEDBACK_STALE_MS:
@@ -161,11 +161,11 @@ def feedback_is_fresh():
     return check
 
 
-def steer_feedback_within(target, tolerance):
+def rotation_feedback_within(target, tolerance):
     def check(s):
-        if abs(s["steer_fb"] - target) <= tolerance:
+        if abs(s["rotation_fb"] - target) <= tolerance:
             return None
-        return "steer_fb=%d has not reached %d" % (s["steer_fb"], target)
+        return "rotation_fb=%d has not reached %d" % (s["rotation_fb"], target)
     return check
 
 
@@ -276,9 +276,9 @@ INDICATOR_COLORS = {
 class SequenceRecorder:
     COLUMNS = ("t_s", "step", "seq", "mode", "light", "cmd_status",
                "cmd_source",
-               "drive_applied", "steer_applied", "speed_cps",
-               "enc_left", "enc_right", "steer_fb",
-               "cmd_age_ms", "enc_age_ms", "steer_age_ms",
+               "drive_applied", "rotate_applied", "speed_cps",
+               "enc_left", "enc_right", "rotation_fb",
+               "cmd_age_ms", "enc_age_ms", "rotation_age_ms",
                "controller_health", "feedback_flags", "faults")
 
     def __init__(self, path):
@@ -308,14 +308,14 @@ class SequenceRecorder:
             rp.CMD_STATUS_NAMES.get(s["cmd_status"], "?"),
             rp.CMD_SOURCE_NAMES.get(s["cmd_source"], "?"),
             s["drive_applied"],
-            s["steer_applied"],
+            s["rotate_applied"],
             "" if speed is None else "%.0f" % speed,
             s["enc_left"],
             s["enc_right"],
-            s["steer_fb"],
+            s["rotation_fb"],
             s["cmd_age_ms"],
             s["encoder_age_ms"],
-            s["steer_age_ms"],
+            s["rotation_age_ms"],
             rp.CTRL_HEALTH_NAMES.get(s["controller_health"], "?"),
             "|".join(rp.feedback_flag_names(s["feedback_flags"])) or "none",
             "|".join(rp.fault_names(s["fault_status"])) or "none",
@@ -332,22 +332,22 @@ def build_mission():
     auto = dict(mode=rp.MODE_AUTONOMOUS, c2_lost=False, from_autonomy=True)
     return [
         Step("1. start in SAFE",
-             dict(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+             dict(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                   c2_lost=False, from_autonomy=False),
              all_of(expect(mode=rp.MODE_SAFE,
                            cmd_status=rp.CMD_STATUS_STOPPED,
-                           drive_applied=0, steer_applied=0,
+                           drive_applied=0, rotate_applied=0,
                            indicator_state=rp.INDICATOR_OFF),
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("1b. TELEOP shows blue",
-             dict(drive_cmd=0, steer_cmd=0, mode=rp.MODE_TELEOP,
+             dict(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP,
                   c2_lost=False, from_autonomy=False),
              expect(mode=rp.MODE_TELEOP,
                     indicator_state=rp.INDICATOR_TELEOP)),
 
         Step("1c. operator grants AUTONOMOUS",
-             dict(drive_cmd=0, steer_cmd=0, stop=True, mode=rp.MODE_AUTONOMOUS,
+             dict(drive_cmd=0, rotate_cmd=0, stop=True, mode=rp.MODE_AUTONOMOUS,
                   c2_lost=False, from_autonomy=False),
              all_of(expect(mode=rp.MODE_AUTONOMOUS,
                            cmd_status=rp.CMD_STATUS_STOPPED,
@@ -355,7 +355,7 @@ def build_mission():
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
 
         Step("2. receive AUTONOMOUS",
-             dict(drive_cmd=0, steer_cmd=0, **auto),
+             dict(drive_cmd=0, rotate_cmd=0, **auto),
              all_of(expect(mode=rp.MODE_AUTONOMOUS,
                            cmd_status=rp.CMD_STATUS_APPLIED,
                            indicator_state=rp.INDICATOR_AUTONOMOUS,
@@ -363,44 +363,44 @@ def build_mission():
                     feedback_is_fresh())),
 
         Step("3. forward: speed rises, settles",
-             dict(drive_cmd=FAST, steer_cmd=0, **auto),
+             dict(drive_cmd=FAST, rotate_cmd=0, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_APPLIED,
-                           drive_applied=FAST, steer_applied=0),
+                           drive_applied=FAST, rotate_applied=0),
                     cruise_speed(cruise),
                     feedback_is_fresh())),
 
-        Step("4. change steering",
-             dict(drive_cmd=FAST, steer_cmd=TURN, **auto),
+        Step("4. turn while driving",
+             dict(drive_cmd=FAST, rotate_cmd=TURN, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_APPLIED,
-                           drive_applied=FAST, steer_applied=TURN),
-                    steer_feedback_within(TURN, 25))),
+                           drive_applied=FAST, rotate_applied=TURN),
+                    rotation_feedback_within(TURN, 25))),
 
         Step("5. slow to CRUISE: speed follows",
-             dict(drive_cmd=CRUISE, steer_cmd=TURN, **auto),
+             dict(drive_cmd=CRUISE, rotate_cmd=TURN, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_APPLIED,
-                           drive_applied=CRUISE, steer_applied=TURN),
+                           drive_applied=CRUISE, rotate_applied=TURN),
                     speed_follows(cruise, CRUISE / FAST))),
 
         Step("6. STOP: speed returns to zero",
-             dict(drive_cmd=CRUISE, steer_cmd=TURN, stop=True, **auto),
+             dict(drive_cmd=CRUISE, rotate_cmd=TURN, stop=True, **auto),
              all_of(expect(cmd_status=rp.CMD_STATUS_STOPPED,
-                           drive_applied=0, steer_applied=0,
+                           drive_applied=0, rotate_applied=0,
                            indicator_state=rp.INDICATOR_AUTONOMOUS),
                     speed_follows(cruise, 0))),
 
         Step("7. report TARGET_REACHED",
-             dict(drive_cmd=0, steer_cmd=0, stop=True,
+             dict(drive_cmd=0, rotate_cmd=0, stop=True,
                   indicator_request=rp.INDICATOR_ARRIVED, **auto),
              expect(indicator_state=rp.INDICATOR_ARRIVED,
                     cmd_status=rp.CMD_STATUS_STOPPED,
                     drive_applied=0)),
 
         Step("8. return to SAFE",
-             dict(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+             dict(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                   c2_lost=False, from_autonomy=False),
              all_of(expect(mode=rp.MODE_SAFE,
                            cmd_status=rp.CMD_STATUS_STOPPED,
-                           drive_applied=0, steer_applied=0,
+                           drive_applied=0, rotate_applied=0,
                            indicator_state=rp.INDICATOR_OFF),
                     fault_clear(rp.FAULT_CMD_SOURCE, "CMD_SOURCE"))),
     ]
@@ -412,11 +412,11 @@ FEEDBACK_FIELDS = (
     "drive_applied",
     "enc_left",
     "enc_right",
-    "steer_applied",
-    "steer_fb",
+    "rotate_applied",
+    "rotation_fb",
     "cmd_age_ms",
     "encoder_age_ms",
-    "steer_age_ms",
+    "rotation_age_ms",
     "controller_health",
     "cmd_status",
     "fault_status",
@@ -433,7 +433,7 @@ def run_mission(link, steps=None, verbose=True, settle_s=0.4, recorder=None):
 
     deadline = time.monotonic() + settle_s
     while time.monotonic() < deadline:
-        jl.send_control(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+        jl.send_control(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                         c2_lost=False)
         jl.poll()
         time.sleep(period)
@@ -480,7 +480,7 @@ def run_mission(link, steps=None, verbose=True, settle_s=0.4, recorder=None):
                 break
     finally:
         for _ in range(3):
-            jl.send_control(drive_cmd=0, steer_cmd=0, mode=rp.MODE_SAFE,
+            jl.send_control(drive_cmd=0, rotate_cmd=0, mode=rp.MODE_SAFE,
                             c2_lost=False, stop=True)
             jl.poll()
             time.sleep(period)
@@ -526,13 +526,13 @@ def main():
         print("  mode=%s  light=%s  applied=(%+d,%+d)  health=%s  age=%sms  faults=%s"
               % (rp.MODE_NAMES.get(last["mode"], "?"),
                  INDICATOR_COLORS.get(last["indicator_state"], "?"),
-                 last["drive_applied"], last["steer_applied"],
+                 last["drive_applied"], last["rotate_applied"],
                  rp.CTRL_HEALTH_NAMES.get(last["controller_health"], "?"),
                  last["cmd_age_ms"],
                  ",".join(rp.fault_names(last["fault_status"])) or "none"))
-        print("  source=%s  feedback age enc=%sms steer=%sms  flags=%s"
+        print("  source=%s  feedback age enc=%sms rot=%sms  flags=%s"
               % (rp.CMD_SOURCE_NAMES.get(last["cmd_source"], "?"),
-                 last["encoder_age_ms"], last["steer_age_ms"],
+                 last["encoder_age_ms"], last["rotation_age_ms"],
                  ",".join(rp.feedback_flag_names(last["feedback_flags"]))
                  or "none"))
     print("snapshots assembled: %d" % report.snapshots_seen)

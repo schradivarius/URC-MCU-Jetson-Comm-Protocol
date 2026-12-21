@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 namespace rover {
-static const uint8_t PROTOCOL_VERSION = 9;
+static const uint8_t PROTOCOL_VERSION = 10;
 
 static const uint32_t SERIAL_BAUD_HZ = 115200;
 

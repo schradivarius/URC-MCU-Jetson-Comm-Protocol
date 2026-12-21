@@ -14,7 +14,7 @@ from jetson_test import JetsonLink  # noqa: E402
 RUN_S = 1.2
 
 DRIVE = 400
-STEER = 300
+ROTATE = 300
 
 
 class InjectionFixture(unittest.TestCase):
@@ -25,8 +25,8 @@ class InjectionFixture(unittest.TestCase):
             self.skipTest(str(exc))
         try:
             jl = JetsonLink(link)
-            self._pump(jl, 0.2, drive_cmd=0, steer_cmd=0, stop=True)
-            self._pump(jl, run_s, drive_cmd=DRIVE, steer_cmd=STEER)
+            self._pump(jl, 0.2, drive_cmd=0, rotate_cmd=0, stop=True)
+            self._pump(jl, run_s, drive_cmd=DRIVE, rotate_cmd=ROTATE)
             snap = jl.snapshot
             self.assertIsNotNone(snap, "never received a complete snapshot")
             self.assertEqual(jl.unknown_frames, 0, "unexpected CAN id seen")
@@ -63,9 +63,9 @@ class TestHealthyBaseline(InjectionFixture):
                          % rp.feedback_flag_names(snap["feedback_flags"]))
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK, 0)
         self.assertEqual(snap["fault_status"] & rp.FAULT_ENCODER_FAULT, 0)
-        self.assertEqual(snap["fault_status"] & rp.FAULT_STEERING_FAULT, 0)
+        self.assertEqual(snap["fault_status"] & rp.FAULT_ROTATION_FAULT, 0)
         self.assertLess(snap["encoder_age_ms"], rp.FEEDBACK_STALE_MS)
-        self.assertLess(snap["steer_age_ms"], rp.FEEDBACK_STALE_MS)
+        self.assertLess(snap["rotation_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertStillDriving(snap, "a healthy plant stopped the rover")
 
 
@@ -78,23 +78,23 @@ class TestEncoderStopsUpdating(InjectionFixture):
                          rp.FAULT_STALE_FEEDBACK)
         self.assertFalse(snap["encoder_invalid"])
         self.assertEqual(snap["fault_status"] & rp.FAULT_ENCODER_FAULT, 0)
-        self.assertFalse(snap["steer_stale"])
-        self.assertLess(snap["steer_age_ms"], rp.FEEDBACK_STALE_MS)
+        self.assertFalse(snap["rotation_stale"])
+        self.assertLess(snap["rotation_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertStillDriving(snap, "a frozen encoder stopped the rover")
 
 
-class TestSteeringStopsUpdating(InjectionFixture):
-    def test_frozen_steering_reaches_the_jetson_as_stale(self):
-        snap = self.snapshot_with("steer-frozen")
-        self.assertTrue(snap["steer_stale"])
-        self.assertGreaterEqual(snap["steer_age_ms"], rp.FEEDBACK_STALE_MS)
+class TestRotationStopsUpdating(InjectionFixture):
+    def test_frozen_rotation_reaches_the_jetson_as_stale(self):
+        snap = self.snapshot_with("rotation-frozen")
+        self.assertTrue(snap["rotation_stale"])
+        self.assertGreaterEqual(snap["rotation_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK,
                          rp.FAULT_STALE_FEEDBACK)
-        self.assertFalse(snap["steer_invalid"])
-        self.assertEqual(snap["fault_status"] & rp.FAULT_STEERING_FAULT, 0)
+        self.assertFalse(snap["rotation_invalid"])
+        self.assertEqual(snap["fault_status"] & rp.FAULT_ROTATION_FAULT, 0)
         self.assertFalse(snap["encoder_stale"])
-        self.assertNotEqual(snap["steer_fb"], STEER)
-        self.assertStillDriving(snap, "frozen steering stopped the rover")
+        self.assertNotEqual(snap["rotation_fb"], ROTATE)
+        self.assertStillDriving(snap, "frozen rotation feedback stopped the rover")
 
 
 class TestImpossibleValues(InjectionFixture):
@@ -108,34 +108,35 @@ class TestImpossibleValues(InjectionFixture):
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK, 0)
         self.assertStillDriving(snap, "an impossible encoder value stopped the rover")
 
-    def test_an_impossible_steering_value_is_reported_as_invalid(self):
-        snap = self.snapshot_with("steer-impossible")
-        self.assertTrue(snap["steer_invalid"])
-        self.assertEqual(snap["fault_status"] & rp.FAULT_STEERING_FAULT,
-                         rp.FAULT_STEERING_FAULT)
-        self.assertFalse(snap["steer_stale"])
+    def test_an_impossible_rotation_value_is_reported_as_invalid(self):
+        snap = self.snapshot_with("rotation-impossible")
+        self.assertTrue(snap["rotation_invalid"])
+        self.assertEqual(snap["fault_status"] & rp.FAULT_ROTATION_FAULT,
+                         rp.FAULT_ROTATION_FAULT)
+        self.assertFalse(snap["rotation_stale"])
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK, 0)
-        self.assertGreater(snap["steer_fb"], rp.CMD_MAX)
-        self.assertStillDriving(snap, "an impossible steering value stopped the rover")
+        self.assertGreater(snap["rotation_fb"], rp.CMD_MAX)
+        self.assertStillDriving(snap,
+                                "an impossible rotation value stopped the rover")
 
 
 class TestDelayedFeedback(InjectionFixture):
     def test_delayed_feedback_is_reported_as_stale_not_invalid(self):
         snap = self.snapshot_with("delayed")
         self.assertTrue(snap["encoder_stale"])
-        self.assertTrue(snap["steer_stale"])
+        self.assertTrue(snap["rotation_stale"])
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK,
                          rp.FAULT_STALE_FEEDBACK)
         self.assertFalse(snap["encoder_invalid"])
-        self.assertFalse(snap["steer_invalid"])
+        self.assertFalse(snap["rotation_invalid"])
         self.assertEqual(snap["fault_status"] & rp.FAULT_ENCODER_FAULT, 0)
-        self.assertEqual(snap["fault_status"] & rp.FAULT_STEERING_FAULT, 0)
+        self.assertEqual(snap["fault_status"] & rp.FAULT_ROTATION_FAULT, 0)
         self.assertStillDriving(snap, "delayed feedback stopped the rover")
 
     def test_a_delayed_channel_is_the_delay_asked_for(self):
         delayed = self.snapshot_with("delayed")
         frozen = self.snapshot_with("encoder-frozen")
-        for key in ("encoder_age_ms", "steer_age_ms"):
+        for key in ("encoder_age_ms", "rotation_age_ms"):
             self.assertGreaterEqual(delayed[key], 200, key)
             self.assertLess(delayed[key], 400, key)
         self.assertGreater(frozen["encoder_age_ms"], delayed["encoder_age_ms"] * 2)

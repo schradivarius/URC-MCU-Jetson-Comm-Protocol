@@ -51,7 +51,7 @@ enum : uint16_t {
     FAULT_CRC_ERROR      = 0x0200,
     FAULT_CMD_SOURCE     = 0x0400,
     FAULT_STALE_FEEDBACK = 0x0800,
-    FAULT_STEERING_FAULT = 0x1000,
+    FAULT_ROTATION_FAULT = 0x1000,
 };
 static const uint16_t FAULT_CRITICAL_MASK = FAULT_OVER_CURRENT | FAULT_ESTOP_ACTIVE;
 enum : uint8_t {
@@ -88,12 +88,12 @@ enum : uint16_t {
 };
 
 enum : uint8_t {
-    FB_FLAG_ENCODER_STALE   = 0x01,
-    FB_FLAG_STEER_STALE     = 0x02,
-    FB_FLAG_ENCODER_INVALID = 0x04,
-    FB_FLAG_STEER_INVALID   = 0x08,
-    FB_FLAGS_MASK           = 0x0F,
-    FB_FLAGS_RESERVED_MASK  = 0xF0,
+    FB_FLAG_ENCODER_STALE    = 0x01,
+    FB_FLAG_ROTATION_STALE   = 0x02,
+    FB_FLAG_ENCODER_INVALID  = 0x04,
+    FB_FLAG_ROTATION_INVALID = 0x08,
+    FB_FLAGS_MASK            = 0x0F,
+    FB_FLAGS_RESERVED_MASK   = 0xF0,
 };
 
 static const int32_t INT32_MIN_V = -2147483647 - 1;
@@ -123,7 +123,7 @@ uint8_t seqDelta(uint8_t previous, uint8_t current);
 
 struct ControlMsg {
     int16_t drive_cmd;
-    int16_t steer_cmd;
+    int16_t rotate_cmd;
     uint8_t mode;
     bool    stop;
     bool    autonomy_abort;
@@ -136,7 +136,7 @@ struct ControlMsg {
 
 struct TelemetryDriveL {
     int32_t enc_left;
-    int16_t steer_fb;
+    int16_t rotation_fb;
 };
 
 struct TelemetryDriveR {
@@ -161,14 +161,14 @@ struct TelemetryState {
 
 struct TelemetryCmdEcho {
     int16_t drive_applied;
-    int16_t steer_applied;
+    int16_t rotate_applied;
     uint8_t ack_seq;
     uint8_t status;
 };
 
 struct TelemetryFeedback {
     uint16_t encoder_age_ms;
-    uint16_t steer_age_ms;
+    uint16_t rotation_age_ms;
     uint8_t  cmd_source;
     uint8_t  flags;
 };

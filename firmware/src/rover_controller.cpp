@@ -32,15 +32,15 @@ RoverController::RoverController(MillisFn now_ms,
       crc_errors_seen_(0),
       frames_lost_estimate_(0),
       measured_drive_(0),
-      measured_steering_(0),
+      measured_rotation_(0),
       have_encoder_fb_(false),
-      have_steer_fb_(false),
+      have_rotation_fb_(false),
       encoder_update_ms_(0),
-      steer_update_ms_(0),
+      rotation_update_ms_(0),
       encoder_sane_(false),
-      steer_sane_(false) {
+      rotation_sane_(false) {
     last_control_.drive_cmd         = 0;
-    last_control_.steer_cmd         = 0;
+    last_control_.rotate_cmd        = 0;
     last_control_.mode              = MODE_SAFE;
     last_control_.stop              = true;
     last_control_.autonomy_abort    = false;
@@ -204,10 +204,10 @@ bool RoverController::returnRequestActive() const {
     return last_control_.return_request && activeMode() == MODE_AUTONOMOUS;
 }
 
-void RoverController::commandedOutputs(int16_t& drive, int16_t& steer) const {
-    if (effectiveStop() || !commandAuthorized()) { drive = 0; steer = 0; return; }
+void RoverController::commandedOutputs(int16_t& drive, int16_t& rotate) const {
+    if (effectiveStop() || !commandAuthorized()) { drive = 0; rotate = 0; return; }
     drive = last_control_.drive_cmd;
-    steer = last_control_.steer_cmd;
+    rotate = last_control_.rotate_cmd;
 }
 
 bool RoverController::telemetryDue() {
@@ -246,9 +246,9 @@ uint16_t RoverController::faultWord(uint16_t sensor_faults, uint16_t extra_fault
     if (watchdogTripped()) faults |= FAULT_COMM_TIMEOUT;
     if (estop_active_ || estop_latched_) faults |= FAULT_ESTOP_ACTIVE;
     faults |= latched_faults_;
-    if (encoderStale() || steerStale()) faults |= FAULT_STALE_FEEDBACK;
-    if (encoderInvalid())               faults |= FAULT_ENCODER_FAULT;
-    if (steerInvalid())                 faults |= FAULT_STEERING_FAULT;
+    if (encoderStale() || rotationStale()) faults |= FAULT_STALE_FEEDBACK;
+    if (encoderInvalid())                  faults |= FAULT_ENCODER_FAULT;
+    if (rotationInvalid())                 faults |= FAULT_ROTATION_FAULT;
     if (protocol_error_)   faults |= FAULT_PROTOCOL_ERROR;
     if (crc_error_)        faults |= FAULT_CRC_ERROR;
     if (seq_gap_)          faults |= FAULT_SEQ_GAP;
@@ -274,10 +274,11 @@ uint8_t RoverController::indicatorState() const {
     return INDICATOR_AUTONOMOUS;
 }
 
-TelemetryDriveL RoverController::buildDriveL(int32_t enc_left, int16_t steer_fb) const {
+TelemetryDriveL RoverController::buildDriveL(int32_t enc_left,
+                                             int16_t rotation_fb) const {
     TelemetryDriveL m;
     m.enc_left = enc_left;
-    m.steer_fb = steer_fb;
+    m.rotation_fb = rotation_fb;
     return m;
 }
 
@@ -310,40 +311,40 @@ TelemetryState RoverController::buildState(uint8_t controller_health) const {
 }
 
 TelemetryCmdEcho RoverController::buildCmdEcho(int16_t drive_applied,
-                                               int16_t steer_applied) const {
+                                               int16_t rotate_applied) const {
     TelemetryCmdEcho m;
     m.drive_applied = drive_applied;
-    m.steer_applied = steer_applied;
+    m.rotate_applied = rotate_applied;
     m.ack_seq = last_control_.seq;
     m.status  = packCmdStatus(commandStatus(), last_decode_, returnRequestActive());
     return m;
 }
 
 int16_t RoverController::getCommandedDrive() const {
-    int16_t drive, steer;
-    commandedOutputs(drive, steer);
+    int16_t drive, rotate;
+    commandedOutputs(drive, rotate);
     return drive;
 }
 
-int16_t RoverController::getCommandedSteer() const {
-    int16_t drive, steer;
-    commandedOutputs(drive, steer);
-    return steer;
+int16_t RoverController::getCommandedRotation() const {
+    int16_t drive, rotate;
+    commandedOutputs(drive, rotate);
+    return rotate;
 }
 
-void RoverController::updateMeasured(int16_t drive, int16_t steer) {
+void RoverController::updateMeasured(int16_t drive, int16_t rotate) {
     measured_drive_    = drive;
-    measured_steering_ = steer;
+    measured_rotation_ = rotate;
 }
 
 void RoverController::updateFeedback(uint32_t encoder_update_ms, bool encoder_sane,
-                                     uint32_t steer_update_ms,  bool steer_sane) {
-    encoder_update_ms_ = encoder_update_ms;
-    steer_update_ms_   = steer_update_ms;
-    encoder_sane_      = encoder_sane;
-    steer_sane_        = steer_sane;
-    have_encoder_fb_   = true;
-    have_steer_fb_     = true;
+                                     uint32_t rotation_update_ms, bool rotation_sane) {
+    encoder_update_ms_  = encoder_update_ms;
+    rotation_update_ms_ = rotation_update_ms;
+    encoder_sane_       = encoder_sane;
+    rotation_sane_      = rotation_sane;
+    have_encoder_fb_    = true;
+    have_rotation_fb_   = true;
 }
 
 uint16_t RoverController::encoderAgeMs() const {
@@ -352,10 +353,10 @@ uint16_t RoverController::encoderAgeMs() const {
         static_cast<int64_t>(now_ms_() - encoder_update_ms_));
 }
 
-uint16_t RoverController::steerAgeMs() const {
-    if (!have_steer_fb_) return FEEDBACK_AGE_UNKNOWN;
+uint16_t RoverController::rotationAgeMs() const {
+    if (!have_rotation_fb_) return FEEDBACK_AGE_UNKNOWN;
     return clampFeedbackAgeMs(
-        static_cast<int64_t>(now_ms_() - steer_update_ms_));
+        static_cast<int64_t>(now_ms_() - rotation_update_ms_));
 }
 
 bool RoverController::encoderStale() const {
@@ -363,17 +364,17 @@ bool RoverController::encoderStale() const {
     return (now_ms_() - encoder_update_ms_) >= FEEDBACK_STALE_MS;
 }
 
-bool RoverController::steerStale() const {
-    if (!have_steer_fb_) return true;
-    return (now_ms_() - steer_update_ms_) >= FEEDBACK_STALE_MS;
+bool RoverController::rotationStale() const {
+    if (!have_rotation_fb_) return true;
+    return (now_ms_() - rotation_update_ms_) >= FEEDBACK_STALE_MS;
 }
 
 bool RoverController::encoderInvalid() const {
     return have_encoder_fb_ && !encoder_sane_;
 }
 
-bool RoverController::steerInvalid() const {
-    return have_steer_fb_ && !steer_sane_;
+bool RoverController::rotationInvalid() const {
+    return have_rotation_fb_ && !rotation_sane_;
 }
 
 uint8_t RoverController::commandSource() const {
@@ -385,14 +386,14 @@ uint8_t RoverController::commandSource() const {
 
 TelemetryFeedback RoverController::buildFeedback() const {
     TelemetryFeedback m;
-    m.encoder_age_ms = encoderAgeMs();
-    m.steer_age_ms   = steerAgeMs();
-    m.cmd_source     = commandSource();
+    m.encoder_age_ms  = encoderAgeMs();
+    m.rotation_age_ms = rotationAgeMs();
+    m.cmd_source      = commandSource();
     uint8_t flags = 0;
-    if (encoderStale())   flags |= FB_FLAG_ENCODER_STALE;
-    if (steerStale())     flags |= FB_FLAG_STEER_STALE;
-    if (encoderInvalid()) flags |= FB_FLAG_ENCODER_INVALID;
-    if (steerInvalid())   flags |= FB_FLAG_STEER_INVALID;
+    if (encoderStale())    flags |= FB_FLAG_ENCODER_STALE;
+    if (rotationStale())   flags |= FB_FLAG_ROTATION_STALE;
+    if (encoderInvalid())  flags |= FB_FLAG_ENCODER_INVALID;
+    if (rotationInvalid()) flags |= FB_FLAG_ROTATION_INVALID;
     m.flags = flags;
     return m;
 }

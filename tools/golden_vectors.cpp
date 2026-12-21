@@ -96,7 +96,7 @@ int main() {
     };
     for (const Ctl& c : ctls) {
         ControlMsg m;
-        m.drive_cmd = c.d; m.steer_cmd = c.s; m.mode = c.m;
+        m.drive_cmd = c.d; m.rotate_cmd = c.s; m.mode = c.m;
         m.stop = c.stop; m.autonomy_abort = c.abort; m.return_request = c.ret;
         m.c2_lost = c.c2; m.from_autonomy = c.aut;
         m.indicator_request = c.ind; m.seq = c.seq;
@@ -111,7 +111,7 @@ int main() {
     const DL dls[] = {{0,0,0}, {123456,-1000,1}, {INT32_MAX_V,1000,250},
                       {INT32_MIN_V,-1,251}, {2147483648LL,0,9}};
     for (const DL& d : dls) {
-        TelemetryDriveL m; m.enc_left = wrapI32(d.enc); m.steer_fb = d.fb;
+        TelemetryDriveL m; m.enc_left = wrapI32(d.enc); m.rotation_fb = d.fb;
         uint8_t n = encodeTelemetryDriveL(m, d.seq, buf);
         std::snprintf(args, sizeof(args), "%lld,%d,%u", d.enc, d.fb, d.seq);
         emitHex("DRIVE_L", args, buf, n);
@@ -173,7 +173,7 @@ int main() {
     };
     for (const EC& e : ecs) {
         TelemetryCmdEcho m;
-        m.drive_applied = e.d; m.steer_applied = e.s; m.ack_seq = e.ack;
+        m.drive_applied = e.d; m.rotate_applied = e.s; m.ack_seq = e.ack;
         m.status = packCmdStatus(e.st, e.dr, e.ret);
         uint8_t n = encodeTelemetryCmdEcho(m, e.seq, buf);
         std::snprintf(args, sizeof(args), "%d,%d,%u,%u,%u,%d,%u",
@@ -182,26 +182,26 @@ int main() {
         emitHex("CMD_ECHO", args, buf, n);
     }
 
-    struct FB { uint16_t enc_age, steer_age; uint8_t src, flags, seq; };
+    struct FB { uint16_t enc_age, rotation_age; uint8_t src, flags, seq; };
     const FB fbs[] = {
         {                   0,                    0, CMD_SOURCE_NONE,     0, 0},
         {                  20,                   35, CMD_SOURCE_OPERATOR, 0, 31},
         {                 999,                    1, CMD_SOURCE_AUTONOMY,
          FB_FLAG_ENCODER_STALE, 32},
         {FEEDBACK_AGE_UNKNOWN, FEEDBACK_AGE_UNKNOWN, CMD_SOURCE_NONE,
-         FB_FLAG_ENCODER_STALE | FB_FLAG_STEER_STALE, 33},
+         FB_FLAG_ENCODER_STALE | FB_FLAG_ROTATION_STALE, 33},
         {    FEEDBACK_AGE_MAX,                    0, CMD_SOURCE_AUTONOMY,
-         FB_FLAG_STEER_INVALID, 34},
+         FB_FLAG_ROTATION_INVALID, 34},
         {                   7,                    7, CMD_SOURCE_OPERATOR,
          FB_FLAGS_MASK, 255},
     };
     for (const FB& f : fbs) {
         TelemetryFeedback m;
-        m.encoder_age_ms = f.enc_age; m.steer_age_ms = f.steer_age;
+        m.encoder_age_ms = f.enc_age; m.rotation_age_ms = f.rotation_age;
         m.cmd_source = f.src; m.flags = f.flags;
         uint8_t n = encodeTelemetryFeedback(m, f.seq, buf);
         std::snprintf(args, sizeof(args), "%u,%u,%u,%u,%u",
-                      f.enc_age, f.steer_age, f.src, f.flags, f.seq);
+                      f.enc_age, f.rotation_age, f.src, f.flags, f.seq);
         emitHex("FEEDBACK", args, buf, n);
     }
     return 0;

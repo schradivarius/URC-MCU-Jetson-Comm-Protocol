@@ -82,12 +82,12 @@ class JetsonLink:
         self.last_rx_time = None
         self._tx_seq = 0
 
-    def send_control(self, drive_cmd, steer_cmd, mode, c2_lost, stop=False,
+    def send_control(self, drive_cmd, rotate_cmd, mode, c2_lost, stop=False,
                      autonomy_abort=False, return_request=False,
                      indicator_request=rp.INDICATOR_OFF, from_autonomy=False):
         self._tx_seq = (self._tx_seq + 1) & 0xFF
         self.link.send(rp.CAN_ID_CONTROL,
-                       rp.encode_control(drive_cmd, steer_cmd, mode, c2_lost,
+                       rp.encode_control(drive_cmd, rotate_cmd, mode, c2_lost,
                                          stop=stop,
                                          seq=self._tx_seq,
                                          autonomy_abort=autonomy_abort,
@@ -132,13 +132,13 @@ class JetsonLink:
                    else ">%dms" % rp.CMD_AGE_MAX if age == rp.CMD_AGE_MAX
                    else "%dms" % age)
         return ("[t=%5.1fs] link=%-4s seq=%3d sent=%4d snap=%4d torn=%2d "
-                "enc=(%+9d,%+9d) steer=%+5d %+7.2fA %6.2fV mode=%-10s "
+                "enc=(%+9d,%+9d) rot=%+5d %+7.2fA %6.2fV mode=%-10s "
                 "jet=%-12s c2=%-12s ctrl=%-12s ind=%-10s age=%-8s "
                 "cmd=%-12s ack=%3d applied=(%+5d,%+5d) faults=%s"
                 % (elapsed, "UP" if self.link_up else "DOWN", s["seq"],
                    self.frames_sent, self.tele.complete_count,
                    self.tele.torn_count, s["enc_left"], s["enc_right"],
-                   s["steer_fb"], s["current_a"], s["voltage_v"],
+                   s["rotation_fb"], s["current_a"], s["voltage_v"],
                    rp.MODE_NAMES.get(s["mode"], "?%d" % s["mode"]),
                    rp.LINK_NAMES.get(s["jetson_link"], "?"),
                    rp.LINK_NAMES.get(s["c2_link"], "?"),
@@ -146,7 +146,7 @@ class JetsonLink:
                    rp.INDICATOR_NAMES.get(s["indicator_state"], "?"),
                    age_txt,
                    rp.CMD_STATUS_NAMES.get(s["cmd_status"], "?"), s["ack_seq"],
-                   s["drive_applied"], s["steer_applied"], faults))
+                   s["drive_applied"], s["rotate_applied"], faults))
 
 
 def run(link, duration_s, c2=None, verbose=True):
@@ -162,10 +162,10 @@ def run(link, duration_s, c2=None, verbose=True):
         if now >= t_next:
             elapsed = now - t_start
             drive = 300 if int(elapsed) % 4 < 2 else -300
-            steer = int(200 * ((elapsed % 2) - 1))
+            rotate = int(200 * ((elapsed % 2) - 1))
             c2_lost = (True if c2 is None
                        else c2_link.poll_c2_lost(c2, c2_monitor, now))
-            jl.send_control(drive, steer, rp.MODE_TELEOP, c2_lost,
+            jl.send_control(drive, rotate, rp.MODE_TELEOP, c2_lost,
                             indicator_request=rp.INDICATOR_TELEOP)
             t_next += period
             if now - t_next > period:

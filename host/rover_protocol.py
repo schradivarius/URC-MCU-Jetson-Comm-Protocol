@@ -57,7 +57,7 @@ FAULT_SEQ_GAP        = 0x0100
 FAULT_CRC_ERROR      = 0x0200
 FAULT_CMD_SOURCE     = 0x0400
 FAULT_STALE_FEEDBACK = 0x0800
-FAULT_STEERING_FAULT = 0x1000
+FAULT_ROTATION_FAULT = 0x1000
 
 FAULT_NAMES = [
     (FAULT_COMM_TIMEOUT, "COMM_TIMEOUT"),
@@ -72,7 +72,7 @@ FAULT_NAMES = [
     (FAULT_CRC_ERROR, "CRC_ERROR"),
     (FAULT_CMD_SOURCE, "CMD_SOURCE"),
     (FAULT_STALE_FEEDBACK, "STALE_FEEDBACK"),
-    (FAULT_STEERING_FAULT, "STEERING_FAULT"),
+    (FAULT_ROTATION_FAULT, "ROTATION_FAULT"),
 ]
 
 FAULT_CRITICAL_MASK = FAULT_OVER_CURRENT | FAULT_ESTOP_ACTIVE
@@ -124,16 +124,16 @@ CMD_SOURCE_NAMES = {CMD_SOURCE_NONE: "NONE",
                     CMD_SOURCE_OPERATOR: "OPERATOR",
                     CMD_SOURCE_AUTONOMY: "AUTONOMY"}
 
-FB_FLAG_ENCODER_STALE   = 0x01
-FB_FLAG_STEER_STALE     = 0x02
-FB_FLAG_ENCODER_INVALID = 0x04
-FB_FLAG_STEER_INVALID   = 0x08
-FB_FLAGS_MASK           = 0x0F
-FB_FLAGS_RESERVED_MASK  = 0xF0
+FB_FLAG_ENCODER_STALE    = 0x01
+FB_FLAG_ROTATION_STALE   = 0x02
+FB_FLAG_ENCODER_INVALID  = 0x04
+FB_FLAG_ROTATION_INVALID = 0x08
+FB_FLAGS_MASK            = 0x0F
+FB_FLAGS_RESERVED_MASK   = 0xF0
 FB_FLAG_NAMES = ((FB_FLAG_ENCODER_STALE, "ENCODER_STALE"),
-                 (FB_FLAG_STEER_STALE, "STEER_STALE"),
+                 (FB_FLAG_ROTATION_STALE, "ROTATION_STALE"),
                  (FB_FLAG_ENCODER_INVALID, "ENCODER_INVALID"),
-                 (FB_FLAG_STEER_INVALID, "STEER_INVALID"))
+                 (FB_FLAG_ROTATION_INVALID, "ROTATION_INVALID"))
 
 
 def feedback_flag_names(flags):
@@ -290,14 +290,14 @@ def pack_control_flags(c2_lost, stop=False, autonomy_abort=False,
     return flags
 
 
-def encode_control(drive_cmd, steer_cmd, mode, c2_lost, stop=False, seq=0,
+def encode_control(drive_cmd, rotate_cmd, mode, c2_lost, stop=False, seq=0,
                    autonomy_abort=False, return_request=False,
                    indicator_request=INDICATOR_OFF, from_autonomy=False,
                    raw_flags=None):
     flags = pack_control_flags(c2_lost, stop, autonomy_abort, return_request,
                                indicator_request,
                                from_autonomy) if raw_flags is None else raw_flags
-    payload = struct.pack(CONTROL_FMT, drive_cmd, steer_cmd, mode, flags)
+    payload = struct.pack(CONTROL_FMT, drive_cmd, rotate_cmd, mode, flags)
     return _seal(CAN_ID_CONTROL, payload, seq)
 
 
@@ -305,16 +305,16 @@ def decode_control(frame, can_id=CAN_ID_CONTROL):
     result, payload, seq = _open(can_id, frame)
     if result != DECODE_OK:
         return result, None
-    drive, steer, mode, flags = struct.unpack(CONTROL_FMT, payload)
+    drive, rotate, mode, flags = struct.unpack(CONTROL_FMT, payload)
     if not is_commandable_mode(mode):
         return DECODE_BAD_MODE, None
     indicator = (flags & CTRL_INDICATOR_MASK) >> CTRL_INDICATOR_SHIFT
     if not is_known_indicator(indicator):
         return DECODE_BAD_INDICATOR, None
-    if not (is_valid_command(drive) and is_valid_command(steer)):
+    if not (is_valid_command(drive) and is_valid_command(rotate)):
         return DECODE_BAD_RANGE, None
     return DECODE_OK, {
-        "drive_cmd": drive, "steer_cmd": steer, "mode": mode,
+        "drive_cmd": drive, "rotate_cmd": rotate, "mode": mode,
         "stop": bool(flags & CTRL_FLAG_STOP),
         "autonomy_abort": bool(flags & CTRL_FLAG_AUTONOMY_ABORT),
         "return_request": bool(flags & CTRL_FLAG_RETURN_REQUEST),
@@ -324,9 +324,9 @@ def decode_control(frame, can_id=CAN_ID_CONTROL):
     }
 
 
-def encode_telemetry_drive_l(enc_left, steer_fb, seq=0):
+def encode_telemetry_drive_l(enc_left, rotation_fb, seq=0):
     return _seal(CAN_ID_TELEM_DRIVE_L,
-                 struct.pack(DRIVE_L_FMT, wrap_i32(enc_left), steer_fb), seq)
+                 struct.pack(DRIVE_L_FMT, wrap_i32(enc_left), rotation_fb), seq)
 
 
 def encode_telemetry_drive_r(enc_right, cmd_age_ms, seq=0):
@@ -350,8 +350,9 @@ def decode_telemetry_drive_l(frame, can_id=CAN_ID_TELEM_DRIVE_L):
     result, payload, seq = _open(can_id, frame)
     if result != DECODE_OK:
         return result, None
-    enc_left, steer_fb = struct.unpack(DRIVE_L_FMT, payload)
-    return DECODE_OK, {"enc_left": enc_left, "steer_fb": steer_fb, "seq": seq}
+    enc_left, rotation_fb = struct.unpack(DRIVE_L_FMT, payload)
+    return DECODE_OK, {"enc_left": enc_left, "rotation_fb": rotation_fb,
+                       "seq": seq}
 
 
 def decode_telemetry_drive_r(frame, can_id=CAN_ID_TELEM_DRIVE_R):
@@ -386,10 +387,10 @@ def decode_telemetry_state(frame, can_id=CAN_ID_TELEM_STATE):
     }
 
 
-def encode_telemetry_cmd_echo(drive_applied, steer_applied, ack_seq, status,
+def encode_telemetry_cmd_echo(drive_applied, rotate_applied, ack_seq, status,
                               seq=0):
     return _seal(CAN_ID_TELEM_CMD_ECHO,
-                 struct.pack(ECHO_FMT, drive_applied, steer_applied,
+                 struct.pack(ECHO_FMT, drive_applied, rotate_applied,
                              ack_seq, status), seq)
 
 
@@ -397,9 +398,9 @@ def decode_telemetry_cmd_echo(frame, can_id=CAN_ID_TELEM_CMD_ECHO):
     result, payload, seq = _open(can_id, frame)
     if result != DECODE_OK:
         return result, None
-    drive, steer, ack_seq, status = struct.unpack(ECHO_FMT, payload)
+    drive, rotate, ack_seq, status = struct.unpack(ECHO_FMT, payload)
     return DECODE_OK, {
-        "drive_applied": drive, "steer_applied": steer,
+        "drive_applied": drive, "rotate_applied": rotate,
         "ack_seq": ack_seq, "cmd_status_raw": status,
         "cmd_status": cmd_status_of(status),
         "last_decode": decode_result_of(status),
@@ -408,10 +409,10 @@ def decode_telemetry_cmd_echo(frame, can_id=CAN_ID_TELEM_CMD_ECHO):
     }
 
 
-def encode_telemetry_feedback(encoder_age_ms, steer_age_ms, cmd_source,
+def encode_telemetry_feedback(encoder_age_ms, rotation_age_ms, cmd_source,
                               flags, seq=0):
     return _seal(CAN_ID_TELEM_FEEDBACK,
-                 struct.pack(FEEDBACK_FMT, encoder_age_ms, steer_age_ms,
+                 struct.pack(FEEDBACK_FMT, encoder_age_ms, rotation_age_ms,
                              cmd_source, flags & FB_FLAGS_MASK), seq)
 
 
@@ -419,15 +420,15 @@ def decode_telemetry_feedback(frame, can_id=CAN_ID_TELEM_FEEDBACK):
     result, payload, seq = _open(can_id, frame)
     if result != DECODE_OK:
         return result, None
-    enc_age, steer_age, source, flags = struct.unpack(FEEDBACK_FMT, payload)
+    enc_age, rotation_age, source, flags = struct.unpack(FEEDBACK_FMT, payload)
     flags &= FB_FLAGS_MASK
     return DECODE_OK, {
-        "encoder_age_ms": enc_age, "steer_age_ms": steer_age,
+        "encoder_age_ms": enc_age, "rotation_age_ms": rotation_age,
         "cmd_source": source, "feedback_flags": flags,
         "encoder_stale": bool(flags & FB_FLAG_ENCODER_STALE),
-        "steer_stale": bool(flags & FB_FLAG_STEER_STALE),
+        "rotation_stale": bool(flags & FB_FLAG_ROTATION_STALE),
         "encoder_invalid": bool(flags & FB_FLAG_ENCODER_INVALID),
-        "steer_invalid": bool(flags & FB_FLAG_STEER_INVALID),
+        "rotation_invalid": bool(flags & FB_FLAG_ROTATION_INVALID),
         "seq": seq,
     }
 

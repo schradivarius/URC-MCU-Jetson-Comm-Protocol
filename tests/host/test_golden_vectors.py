@@ -92,10 +92,10 @@ class TestPredicateAgreement(GoldenBase):
 
     def test_out_of_range_commands_are_rejected_by_the_python_decoder(self):
         for v in (p.CMD_MIN - 1, p.CMD_MAX + 1, -32768, 32767):
-            for drive, steer in ((v, 0), (0, v)):
-                frame = p.encode_control(drive, steer, p.MODE_TELEOP, False)
+            for drive, rotate in ((v, 0), (0, v)):
+                frame = p.encode_control(drive, rotate, p.MODE_TELEOP, False)
                 self.assertEqual(p.decode_control(frame)[0], p.DECODE_BAD_RANGE,
-                                 "Python accepted %d,%d" % (drive, steer))
+                                 "Python accepted %d,%d" % (drive, rotate))
         for v in (p.CMD_MIN, 0, p.CMD_MAX):
             frame = p.encode_control(v, v, p.MODE_TELEOP, False)
             self.assertEqual(p.decode_control(frame)[0], p.DECODE_OK)
@@ -223,18 +223,18 @@ class TestFrameAgreement(GoldenBase):
             n = [int(a) for a in args.split(",")]
             _, decoded = p.decode_telemetry_feedback(bytes.fromhex(frame_hex))
             self.assertEqual(decoded["encoder_age_ms"], n[0])
-            self.assertEqual(decoded["steer_age_ms"], n[1])
+            self.assertEqual(decoded["rotation_age_ms"], n[1])
             self.assertEqual(decoded["cmd_source"], n[2])
             self.assertEqual(decoded["feedback_flags"], n[3])
             self.assertEqual(decoded["seq"], n[4])
             self.assertEqual(decoded["encoder_stale"],
                              bool(n[3] & p.FB_FLAG_ENCODER_STALE))
-            self.assertEqual(decoded["steer_stale"],
-                             bool(n[3] & p.FB_FLAG_STEER_STALE))
+            self.assertEqual(decoded["rotation_stale"],
+                             bool(n[3] & p.FB_FLAG_ROTATION_STALE))
             self.assertEqual(decoded["encoder_invalid"],
                              bool(n[3] & p.FB_FLAG_ENCODER_INVALID))
-            self.assertEqual(decoded["steer_invalid"],
-                             bool(n[3] & p.FB_FLAG_STEER_INVALID))
+            self.assertEqual(decoded["rotation_invalid"],
+                             bool(n[3] & p.FB_FLAG_ROTATION_INVALID))
             sources.add(n[2])
             flagsets.add(n[3])
         self.assertEqual(sources, {p.CMD_SOURCE_NONE, p.CMD_SOURCE_OPERATOR,
@@ -264,7 +264,7 @@ class TestFrameAgreement(GoldenBase):
             n = [int(a) for a in args.split(",")]
             _, decoded = p.decode_telemetry_cmd_echo(bytes.fromhex(frame_hex))
             self.assertEqual(decoded["drive_applied"], n[0])
-            self.assertEqual(decoded["steer_applied"], n[1])
+            self.assertEqual(decoded["rotate_applied"], n[1])
             self.assertEqual(decoded["ack_seq"], n[2])
             self.assertEqual(decoded["cmd_status"], n[3])
             self.assertEqual(decoded["last_decode"], n[4])

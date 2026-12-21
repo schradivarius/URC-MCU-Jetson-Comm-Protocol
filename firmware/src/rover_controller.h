@@ -21,16 +21,16 @@ public:
     bool estopLatched() const {return estop_latched_;}
 
     void updateFeedback(uint32_t encoder_update_ms, bool encoder_sane,
-                        uint32_t steer_update_ms,  bool steer_sane);
+                        uint32_t rotation_update_ms, bool rotation_sane);
 
     uint16_t encoderAgeMs() const;
-    uint16_t steerAgeMs() const;
+    uint16_t rotationAgeMs() const;
 
     bool encoderStale() const;
-    bool steerStale() const;
+    bool rotationStale() const;
 
     bool encoderInvalid() const;
-    bool steerInvalid() const;
+    bool rotationInvalid() const;
 
     uint16_t cmdAgeMs() const;
     bool watchdogTripped() const;
@@ -42,7 +42,7 @@ public:
 
     bool effectiveStop() const;
 
-    void commandedOutputs(int16_t& drive, int16_t& steer) const;
+    void commandedOutputs(int16_t& drive, int16_t& rotate) const;
 
     bool commandAuthorized() const;
 
@@ -58,14 +58,14 @@ public:
 
     uint8_t telemetrySeq() const { return telemetry_seq_; }
 
-    TelemetryDriveL buildDriveL(int32_t enc_left, int16_t steer_fb) const;
+    TelemetryDriveL buildDriveL(int32_t enc_left, int16_t rotation_fb) const;
     TelemetryDriveR buildDriveR(int32_t enc_right) const;
     TelemetryPower  buildPower(int16_t current_ca, int16_t voltage_cv,
                                uint16_t sensor_faults = 0,
                                uint16_t extra_faults = 0) const;
     TelemetryState  buildState(uint8_t controller_health = CTRL_HEALTH_NOT_REPORTED) const;
 
-    TelemetryCmdEcho buildCmdEcho(int16_t drive_applied, int16_t steer_applied) const;
+    TelemetryCmdEcho buildCmdEcho(int16_t drive_applied, int16_t rotate_applied) const;
 
     TelemetryFeedback buildFeedback() const;
 
@@ -92,12 +92,12 @@ public:
     DecodeResult lastDecodeResult() const { return last_decode_; }
 
     int16_t getCommandedDrive() const;
-    int16_t getCommandedSteer() const;
+    int16_t getCommandedRotation() const;
 
     int16_t getMeasuredDrive() const { return measured_drive_; }
-    int16_t getMeasuredSteer() const { return measured_steering_; }
+    int16_t getMeasuredRotation() const { return measured_rotation_; }
 
-    void updateMeasured(int16_t drive, int16_t steer);
+    void updateMeasured(int16_t drive, int16_t rotate);
 
 private:
     uint32_t elapsedSinceControl() const;
@@ -144,14 +144,14 @@ private:
     uint32_t   frames_lost_estimate_;
 
     int16_t    measured_drive_;
-    int16_t    measured_steering_;
+    int16_t    measured_rotation_;
 
     bool       have_encoder_fb_;
-    bool       have_steer_fb_;
+    bool       have_rotation_fb_;
     uint32_t   encoder_update_ms_;
-    uint32_t   steer_update_ms_;
+    uint32_t   rotation_update_ms_;
     bool       encoder_sane_;
-    bool       steer_sane_;
+    bool       rotation_sane_;
 };
 }
 

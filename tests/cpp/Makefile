@@ -17,7 +17,7 @@ BUILD_DIR = build
 
 CORE = $(SRC_DIR)/rover_protocol.cpp $(SRC_DIR)/rover_controller.cpp \
        $(SRC_DIR)/rover_drive.cpp $(SRC_DIR)/rover_drive_sim.cpp \
-       $(SRC_DIR)/rover_encoder.cpp $(SRC_DIR)/rover_steer_sim.cpp \
+       $(SRC_DIR)/rover_encoder.cpp $(SRC_DIR)/rover_rotation.cpp \
        $(SRC_DIR)/rover_feedback_faults.cpp $(SRC_DIR)/rover_serial.cpp \
        $(SRC_DIR)/rover_estop.cpp
 # Listed so that editing only a header (e.g. a constant in rover_config.h)
@@ -25,11 +25,11 @@ CORE = $(SRC_DIR)/rover_protocol.cpp $(SRC_DIR)/rover_controller.cpp \
 HDRS = $(SRC_DIR)/rover_config.h $(SRC_DIR)/rover_protocol.h \
        $(SRC_DIR)/rover_controller.h $(SRC_DIR)/rover_drive.h \
        $(SRC_DIR)/rover_drive_sim.h $(SRC_DIR)/rover_encoder.h \
-       $(SRC_DIR)/rover_steer_sim.h $(SRC_DIR)/rover_feedback_faults.h \
+       $(SRC_DIR)/rover_rotation.h $(SRC_DIR)/rover_feedback_faults.h \
        $(SRC_DIR)/rover_serial.h $(SRC_DIR)/rover_estop.h
 BINS = $(BUILD_DIR)/test_protocol $(BUILD_DIR)/test_controller \
        $(BUILD_DIR)/test_drive $(BUILD_DIR)/test_drive_sim \
-       $(BUILD_DIR)/test_encoder $(BUILD_DIR)/test_steer_sim \
+       $(BUILD_DIR)/test_encoder $(BUILD_DIR)/test_rotation \
        $(BUILD_DIR)/test_feedback_faults $(BUILD_DIR)/test_serial \
        $(BUILD_DIR)/test_estop
 
@@ -62,8 +62,8 @@ clean:
 $(BUILD_DIR)/test_encoder: test_encoder.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) test_encoder.cpp $(CORE) -o $@
 
-$(BUILD_DIR)/test_steer_sim: test_steer_sim.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
-	$(CXX) $(CXXFLAGS) test_steer_sim.cpp $(CORE) -o $@
+$(BUILD_DIR)/test_rotation: test_rotation.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) test_rotation.cpp $(CORE) -o $@
 
 $(BUILD_DIR)/test_feedback_faults: test_feedback_faults.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) test_feedback_faults.cpp $(CORE) -o $@

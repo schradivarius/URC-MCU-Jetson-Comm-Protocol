@@ -31,32 +31,31 @@ DriveModule::DriveModule()
 void DriveModule::neutral() {
     out_.left_effort   = 0;
     out_.right_effort  = 0;
-    out_.steer_effort  = 0;
+    out_.rotate_effort = 0;
     out_.left_pwm_us   = PWM_NEUTRAL_US;
     out_.right_pwm_us  = PWM_NEUTRAL_US;
-    out_.steer_pwm_us  = PWM_NEUTRAL_US;
     out_.energized     = false;
 }
 
-const DriveOutputs& DriveModule::update(int16_t drive, int16_t steer, bool energized) {
+const DriveOutputs& DriveModule::update(int16_t drive, int16_t rotate, bool energized) {
     started_ = true;
     updates_++;
     mix_saturated_ = false;
 
-    if (!isValidCommand(drive) || !isValidCommand(steer)) {
+    if (!isValidCommand(drive) || !isValidCommand(rotate)) {
         range_fault_ = true;
         range_violations_++;
     }
     const int32_t d = clampEffort(drive);
-    const int32_t s = clampEffort(steer);
+    const int32_t r = clampEffort(rotate);
 
     if (!energized) {
         neutral();
         return out_;
     }
 
-    int32_t left  = d + s;
-    int32_t right = d - s;
+    int32_t left  = d + r;
+    int32_t right = d - r;
     int32_t peak  = left >= 0 ? left : -left;
     const int32_t right_mag = right >= 0 ? right : -right;
     if (right_mag > peak) peak = right_mag;
@@ -66,13 +65,12 @@ const DriveOutputs& DriveModule::update(int16_t drive, int16_t steer, bool energ
         mix_saturated_ = true;
     }
 
-    out_.left_effort  = clampEffort(left);
-    out_.right_effort = clampEffort(right);
-    out_.steer_effort = static_cast<int16_t>(s);
-    out_.left_pwm_us  = effortToPwmUs(out_.left_effort);
-    out_.right_pwm_us = effortToPwmUs(out_.right_effort);
-    out_.steer_pwm_us = effortToPwmUs(out_.steer_effort);
-    out_.energized    = true;
+    out_.left_effort   = clampEffort(left);
+    out_.right_effort  = clampEffort(right);
+    out_.rotate_effort = rotationFromWheels(out_.left_effort, out_.right_effort);
+    out_.left_pwm_us   = effortToPwmUs(out_.left_effort);
+    out_.right_pwm_us  = effortToPwmUs(out_.right_effort);
+    out_.energized     = true;
     return out_;
 }
 
