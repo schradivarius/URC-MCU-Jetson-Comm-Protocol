@@ -19,19 +19,20 @@ CORE = $(SRC_DIR)/rover_protocol.cpp $(SRC_DIR)/rover_controller.cpp \
        $(SRC_DIR)/rover_drive.cpp $(SRC_DIR)/rover_drive_sim.cpp \
        $(SRC_DIR)/rover_encoder.cpp $(SRC_DIR)/rover_steer_sim.cpp \
        $(SRC_DIR)/rover_feedback_faults.cpp $(SRC_DIR)/rover_serial.cpp \
-       $(SRC_DIR)/rover_estop.cpp
+       $(SRC_DIR)/rover_estop.cpp $(SRC_DIR)/rover_health.cpp
 # Listed so that editing only a header (e.g. a constant in rover_config.h)
 # still triggers a rebuild instead of silently testing the old binaries.
 HDRS = $(SRC_DIR)/rover_config.h $(SRC_DIR)/rover_protocol.h \
        $(SRC_DIR)/rover_controller.h $(SRC_DIR)/rover_drive.h \
        $(SRC_DIR)/rover_drive_sim.h $(SRC_DIR)/rover_encoder.h \
        $(SRC_DIR)/rover_steer_sim.h $(SRC_DIR)/rover_feedback_faults.h \
-       $(SRC_DIR)/rover_serial.h $(SRC_DIR)/rover_estop.h
+       $(SRC_DIR)/rover_serial.h $(SRC_DIR)/rover_estop.h \
+       $(SRC_DIR)/rover_health.h
 BINS = $(BUILD_DIR)/test_protocol $(BUILD_DIR)/test_controller \
        $(BUILD_DIR)/test_drive $(BUILD_DIR)/test_drive_sim \
        $(BUILD_DIR)/test_encoder $(BUILD_DIR)/test_steer_sim \
        $(BUILD_DIR)/test_feedback_faults $(BUILD_DIR)/test_serial \
-       $(BUILD_DIR)/test_estop
+       $(BUILD_DIR)/test_estop $(BUILD_DIR)/test_health
 
 .PHONY: all test clean
 all: $(BINS)
@@ -73,3 +74,6 @@ $(BUILD_DIR)/test_serial: test_serial.cpp $(CORE) $(HDRS) test_framework.h | $(B
 
 $(BUILD_DIR)/test_estop: test_estop.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) test_estop.cpp $(CORE) -o $@
+
+$(BUILD_DIR)/test_health: test_health.cpp $(CORE) $(HDRS) test_framework.h | $(BUILD_DIR)
+	$(CXX) $(CXXFLAGS) test_health.cpp $(CORE) -o $@

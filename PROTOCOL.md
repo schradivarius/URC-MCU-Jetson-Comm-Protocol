@@ -1155,6 +1155,7 @@ checks from worst to mildest, so the worst condition wins:
 | Over-current, or the drive stage reports `FAULT`, in any mode | FAULT |
 | Base-station link lost, in any mode, or a C2 loss held from `AUTONOMOUS` (below) | FAULT |
 | Any other fault bit: stale or impossible feedback, low battery, damaged or malformed frames, lost frames, a wrong-source command, a watchdog restart | DEGRADED |
+| *(Task 7 part 5)* A device's health state calls for it (§5.6): the Jetson's USB port closed, or a fitted power monitor missing or broken, is FAULT; GNSS, Arm or Science missing or broken is DEGRADED. GNSS, power, Arm and Science are not fitted yet | FAULT or DEGRADED |
 | `jetson_link` = `DEGRADED`, or the drive stage reports `DEGRADED` | DEGRADED |
 | None of the above | SAFE |
 
@@ -1472,6 +1473,88 @@ Like `rover_protocol.*` and `rover_controller.*` it is pure C++ with no
 Arduino dependency, so `tests/cpp/test_drive.cpp` exercises it natively and
 `tools/rover_sim` links the same source the Teensy compiles.
 
+### 5.6 The rover health snapshot (Task 7 part 5)
+
+**Nothing on the wire changes here, and `PROTOCOL_VERSION` stays 10.** This
+section describes a structure inside the firmware. The Jetson keeps receiving
+exactly the bytes it received before.
+
+`firmware/src/rover_health.h` defines one picture of how healthy the rover is,
+and `RoverController::health()` fills it in. Safety, telemetry and diagnostics
+read the same picture, so they cannot disagree. It has three parts.
+
+**1. One health state per device**, from the same list for all of them. The
+devices are the Jetson, the base-station link (C2), the drive stage, steering,
+encoders, GNSS, power, Arm and Science.
+
+| State | Meaning |
+|---|---|
+| `NOT_INITIALIZED` | No good data from it yet since power-on |
+| `HEALTHY` | New data is arriving, and it makes sense |
+| `STALE` | Data is still being sent and read, but it is old or repeated: the Teensy reads it faster than the device updates it |
+| `DISCONNECTED` | A physical block: nothing is being read or sent at all |
+| `DEGRADED` | Still working, but not fully (for example, some Jetson messages lost) |
+| `FAULT` | It sends data that makes no sense, or says it is broken |
+
+`STALE` and `DISCONNECTED` are Systems' definitions (confirmed). They differ in
+*what* stopped, not in how long it has been, so each device has **one** time
+limit (`*_STALE_MS`). Each device driver reports two times: when new data last
+arrived, and when anything at all last came through (even old or repeated
+data), plus whether the hardware can see the link is broken. The rule, checked
+top to bottom:
+
+| What happened | State |
+|---|---|
+| Nothing good from it yet since power-on | `NOT_INITIALIZED` |
+| The hardware says the link is broken (cable out, USB port closed) | `DISCONNECTED`, straight away |
+| Nothing at all heard for the time limit | `DISCONNECTED` |
+| Still heard from, but no new data for the time limit | `STALE` |
+| New data, but it makes no sense, or the device says it is broken | `FAULT` |
+| Otherwise | `HEALTHY` |
+
+How each device fits the rule:
+
+| Device | Time limit | Notes |
+|---|---|---|
+| Jetson | `WATCHDOG_TIMEOUT_MS` | Frames still arriving but none usable (all damaged, say): `STALE`. No frames at all, or its USB port closed: `DISCONNECTED`. Recently lost or damaged frames: `DEGRADED`. The USB port closing is kept apart from `COMM_TIMEOUT` (Task 7 part 4) |
+| Base station (C2) | — | We only hear about it through the Jetson. The Jetson says it is lost: `DISCONNECTED`. The Jetson itself went quiet, so our news is old: `STALE` |
+| Drive stage | — | Reports its own `OK` / `DEGRADED` / `FAULT` every loop |
+| Encoders, steering | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
+| GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet. They show `NOT_INITIALIZED` and change nothing until a driver reports for them (`*_FITTED` in `rover_config.h`) |
+
+**2. How serious each device's problem is.** When a device is `STALE`,
+`DISCONNECTED` or `FAULT` (or is fitted but has never reported), the rover's
+status is at least:
+
+| Device | Level |
+|---|---|
+| Jetson, base station, drive stage | `FAULT` (as Task 6 E already did) |
+| Steering, encoders | `DEGRADED` (as Task 6 E already did) |
+| GNSS, Arm, Science | `DEGRADED` (provisional) |
+| Power | `FAULT` (provisional) |
+
+A device in `DEGRADED` makes the rover `DEGRADED`. Losing the Arm or Science
+module is only `DEGRADED`, so the rover keeps driving ("do not stop the rover
+for every minor issue"). The status only *describes* the rover: this part does
+not change modes or stop anything.
+
+**3. Rover-wide problems stay in the 16-bit fault word.** Systems' answer
+(confirmed): per-device detail lives in each device's health state, which is
+the industry-standard place for it. So the `fault_status` word of
+`TELEM_POWER` (§3.4) is unchanged and no flags are added. The snapshot splits
+it into `warnings` (DEGRADED level, §3.8) and `faults` (FAULT level). The
+snapshot also holds the mode, active command source, command age, E-stop
+(`CLEAR`, `PRESSED`, or `LATCHED` until the operator sends `SAFE`), the
+SAFE/DEGRADED/FAULT status (the same value as `TELEM_SAFETY`), and the age of
+each device's newest good data.
+
+`safetyStatus()` now takes the worse of the fault word's level and the worst
+level any device's state calls for. For the devices the rover has today, that
+gives exactly the same answer as before: every `test_controller` test is
+unchanged. Device states can only change the status once a GNSS, power, Arm or
+Science driver starts reporting, or the Jetson's USB port closes. Tests:
+`tests/cpp/test_health.cpp`.
+
 ## 6. Configuration constants
 
 Every value in this section lives in **`firmware/src/rover_config.h`**,
@@ -1521,6 +1604,8 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 | `PWM_NEUTRAL_US` | 1500 | Servo/ESC neutral pulse width (§5.4) |
 | `PWM_SPAN_US` | 500 | Full scale either side of neutral, so `CMD_MIN..CMD_MAX` maps onto 1000–2000 µs |
 | `C2_AUTONOMY_FAULT_POLICY` | `C2_FAULT_HOLD_UNTIL_SAFE` | **v0.10, pending Systems.** Whether the safety status stays `FAULT` after a base-station link lost in `AUTONOMOUS` comes back (§3.8). Reporting only (C++ only) |
+| `GNSS_STALE_MS`, `POWER_STALE_MS`, `ARM_STALE_MS`, `SCIENCE_STALE_MS` | 2000, 500, 500, 500 | **Provisional.** How long the device may go without new data. After that it is `STALE` if it still answers, or `DISCONNECTED` if nothing is heard (§5.6). The Jetson uses `WATCHDOG_TIMEOUT_MS`, and encoders and steering use `FEEDBACK_STALE_MS`. Reporting only (C++ only) |
+| `GNSS_FITTED`, `POWER_FITTED`, `ARM_FITTED`, `SCIENCE_FITTED` | `false` | Whether the rover has that device yet. If it does and the device never reports, that counts as a problem (§5.6, C++ only) |
 
 ## 7. Demonstration and tests — no hardware required
 
@@ -1652,6 +1737,9 @@ Verified to fail on an injected endianness change.
 
 ## 9. Known placeholders
 
+- **Device health states are not sent to the Jetson yet** (§5.6). That is
+  Task 7 part 6: nine 4-bit states fit in one frame's 6 data bytes. The time
+  limits and levels for GNSS, power, Arm and Science are provisional.
 - **`drive_cmd`/`steer_cmd` scaling** is unitless ±1000; expect real units once
   motors and steering geometry are chosen.
 - **Two encoders and one aggregate current reading.** A 6-wheel rover needs

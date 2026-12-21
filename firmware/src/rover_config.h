@@ -58,6 +58,33 @@ enum : uint8_t {
 };
 static const uint8_t C2_AUTONOMY_FAULT_POLICY = C2_FAULT_HOLD_UNTIL_SAFE;
 
+// ---------------------------------------------------------------------------
+// NEW (Task 7 part 5): settings for the rover health snapshot (rover_health.h).
+// ---------------------------------------------------------------------------
+
+// How long each device may go without NEW data before we look closer.
+// What happens then depends on what stopped (CONFIRMED by Systems):
+//   * it still answers, but with old or repeated data   -> STALE
+//   * nothing at all is getting through                 -> DISCONNECTED
+// So there is one time limit per device. STALE and DISCONNECTED differ in
+// what stopped, not in how long it has been.
+// The Jetson uses the command watchdog (DEFAULT_WATCHDOG_TIMEOUT_MS), and
+// encoders and steering use FEEDBACK_STALE_MS; both already existed.
+// The numbers below are PROVISIONAL: sensible starting points, not measured.
+static const uint32_t GNSS_STALE_MS    = 2000;  // GPS updates only 1-10 times a second
+static const uint32_t POWER_STALE_MS   = 500;
+static const uint32_t ARM_STALE_MS     = 500;
+static const uint32_t SCIENCE_STALE_MS = 500;
+
+// Which of the newer devices are actually on the rover today. If a device is
+// fitted but has never sent anything, that counts as a problem. If it is not
+// fitted, it simply shows NOT_INITIALIZED. Set one to true once its real or
+// simulated driver is connected.
+static const bool GNSS_FITTED    = false;
+static const bool POWER_FITTED   = false;
+static const bool ARM_FITTED     = false;
+static const bool SCIENCE_FITTED = false;
+
 static const uint16_t PWM_NEUTRAL_US = 1500;
 static const uint16_t PWM_SPAN_US    = 500;
 
