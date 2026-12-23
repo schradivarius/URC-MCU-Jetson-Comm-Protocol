@@ -656,8 +656,9 @@ left. Bits `0x0001`–`0x0040` keep their v0.3 values.
 | `0x0400` | `CMD_SOURCE` | A command arrived from the producer that does not own the current mode: an autonomy frame in `TELEOP`, or an operator frame in `AUTONOMOUS`. Drive and steering are refused; see §3.1.5 |
 | `0x0800` | `STALE_FEEDBACK` | **v0.8.** A feedback channel has not been refreshed within `FEEDBACK_STALE_MS`, so the controller will not vouch for the value it is still reporting. Which channel is in `TELEM_FEEDBACK.flags` (§3.7). Self-clearing. **Reported only** — the safe-state response is Task 6 |
 | `0x1000` | `STEERING_FAULT` | **v0.8.** Steering feedback outside `CMD_MIN … CMD_MAX`, i.e. a value the actuator could not produce. Self-clearing. Reported only |
-| `0x2000` | `JETSON_LINK_LOST` | No valid `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.5). Self-clearing |
-| `0x2000`–`0x8000` | *reserved* | |
+| `0x2000` | *reserved* | `MODE_CONFLICT` (Task 6 Group A) |
+| `0x4000` | `JETSON_LINK_LOST` | No valid `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.5). Self-clearing |
+| `0x8000` | *reserved* | |
 
 `PROTOCOL_ERROR`, `CRC_ERROR` and `SEQ_GAP` all self-clear when a valid,
 contiguous frame arrives, so fixing the sender clears the fault rather than
