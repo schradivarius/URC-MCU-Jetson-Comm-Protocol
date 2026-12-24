@@ -6,12 +6,8 @@
 #include <poll.h>
 #include <unistd.h>
 
-#include "../firmware/src/rover_controller.h"
-#include "../firmware/src/rover_drive.h"
-#include "../firmware/src/rover_drive_sim.h"
-#include "../firmware/src/rover_encoder.h"
-#include "../firmware/src/rover_steer_sim.h"
-#include "../firmware/src/rover_feedback_faults.h"
+#include "../firmware/src/rover_core.h"
+#include "../firmware/src/rover_sim_devices.h"
 
 using namespace rover;
 
@@ -59,14 +55,10 @@ int main(int argc, char** argv) {
     }
 
     g_start = std::chrono::steady_clock::now();
-    RoverController ctl(realMillis, DEFAULT_WATCHDOG_TIMEOUT_MS,
-                        DEFAULT_TELEMETRY_PERIOD_MS);
-    DriveModule drv;
-    DriveSim feedback(seed);
-    SimulatedEncoder enc_l, enc_r;
-    SteerSim steer_plant;
-    FeedbackFaultInjector injector;
-    injector.arm(injected_fault);
+    SimulatedRover sim_rover(seed);
+    sim_rover.inject(injected_fault);
+    RoverCore core(realMillis, sim_rover.devices());
+    RoverController& ctl = core.controller();
     std::string pending;
     char chunk[512];
 
@@ -90,81 +82,26 @@ int main(int argc, char** argv) {
                         std::sscanf(hex + i * 2, "%2x", &byte);
                         rx[i] = static_cast<uint8_t>(byte);
                     }
-                    ctl.ingestFrame(id, rx, static_cast<uint8_t>(len));
+                    core.receive(id, rx, static_cast<uint8_t>(len));
                 }
             }
         }
 
-        int16_t drive, steer;
-        ctl.commandedOutputs(drive, steer);
-        const bool stopped = ctl.effectiveStop();
-        const DriveOutputs& out = drv.update(drive, steer, !stopped);
-
-        const uint32_t now_ms = realMillis();
-        feedback.update(out.left_effort, out.right_effort, out.energized, now_ms);
-        enc_l.update(scaledFromMps(feedback.left().measured_mps), now_ms);
-        enc_r.update(scaledFromMps(feedback.right().measured_mps), now_ms);
-        steer_plant.update(out.steer_effort, now_ms);
-
-        EncoderFeedback ef = enc_l.feedback(now_ms);
-        SteerFeedback   sf = steer_plant.feedback(now_ms);
-        injector.apply(ef, sf, now_ms);
-
-        const int32_t enc_left  = ef.count;
-        const int32_t enc_right = enc_r.feedback(now_ms).count;
-        const int16_t steer_fb  = sf.measured;
-        const int32_t effort_mag =
-            (std::abs(out.left_effort) + std::abs(out.right_effort)) / 2;
-        const int16_t current_ca =
-            out.energized ? static_cast<int16_t>(effort_mag * 3 / 2) : 0;
-        const int16_t voltage_cv = static_cast<int16_t>(2400 - effort_mag / 40);
-
-        uint16_t hw_faults = 0;
-        if (current_ca > OVER_CURRENT_CA) hw_faults |= FAULT_OVER_CURRENT;
-        if (voltage_cv < UNDERVOLTAGE_CV) hw_faults |= FAULT_UNDERVOLTAGE;
-        ctl.updateFaults(hw_faults, drv.health());
-        ctl.updateMeasured(
-            scaledFromMps((feedback.left().measured_mps +
-                           feedback.right().measured_mps) / 2.0f),
-            steer_fb);
-        ctl.updateFeedback(
-            ef.last_update_ms,
-            ef.rpm >= -ENCODER_MAX_RPM && ef.rpm <= ENCODER_MAX_RPM,
-            sf.last_update_ms,
-            isValidCommand(sf.measured));
+        const DriveOutputs& out = core.updateOutputs();
+        sim_rover.update(out, realMillis());
+        core.readDevices();
 
         if (ctl.telemetryDue()) {
-            const uint8_t seq = ctl.telemetrySeq();
-            uint8_t buf[8];
-
-            TelemetryDriveL dl = ctl.buildDriveL(enc_left, steer_fb);
-            emitFrame(CAN_ID_TELEM_DRIVE_L, buf, encodeTelemetryDriveL(dl, seq, buf));
-
-            TelemetryDriveR dr = ctl.buildDriveR(enc_right);
-            emitFrame(CAN_ID_TELEM_DRIVE_R, buf, encodeTelemetryDriveR(dr, seq, buf));
-
-            TelemetryPower pw = ctl.buildPower(current_ca, voltage_cv, hw_faults);
-            emitFrame(CAN_ID_TELEM_POWER, buf, encodeTelemetryPower(pw, seq, buf));
-
-            TelemetryState st = ctl.buildState(drv.health());
-            emitFrame(CAN_ID_TELEM_STATE, buf, encodeTelemetryState(st, seq, buf));
-
-            TelemetryCmdEcho ce = ctl.buildCmdEcho(drive, steer);
-            emitFrame(CAN_ID_TELEM_CMD_ECHO, buf, encodeTelemetryCmdEcho(ce, seq, buf));
-
-            TelemetryFeedback fb = ctl.buildFeedback();
-            emitFrame(CAN_ID_TELEM_FEEDBACK, buf, encodeTelemetryFeedback(fb, seq, buf));
-
-            // NEW (Task 6 E2): same as the firmware's seventh frame.
-            TelemetrySafety sf = ctl.buildSafety(hw_faults);
-            emitFrame(CAN_ID_TELEM_SAFETY, buf, encodeTelemetrySafety(sf, seq, buf));
+            core.sendTelemetry(emitFrame);
 
             if (verbose) {
+                const DriveSim& feedback = sim_rover.encoder.plant();
                 std::fprintf(stderr,
                              "drive: %-12s ack=%3u cmd=(%+5d,%+5d) "
                              "out=(L%+5d R%+5d S%+5d) pwm=(%4u %4u %4u) %s\n",
-                             cmdStatusName(ctl.commandStatus()), ce.ack_seq,
-                             drive, steer, out.left_effort, out.right_effort,
+                             cmdStatusName(ctl.commandStatus()), ctl.lastControl().seq,
+                             ctl.getCommandedDrive(), ctl.getCommandedSteer(),
+                             out.left_effort, out.right_effort,
                              out.steer_effort, out.left_pwm_us, out.right_pwm_us,
                              out.steer_pwm_us,
                              out.energized ? "ENERGIZED" : "neutral");
@@ -180,7 +117,7 @@ int main(int argc, char** argv) {
                              (long)feedback.right().encoder_ticks, feedback.right().ticks_per_s);
 
                 // NEW (Task 7 part 5): the health snapshot, written out in words.
-                const RoverHealth h = ctl.health(hw_faults);
+                const RoverHealth h = core.health();
                 std::fprintf(stderr, "health: status=%s mode=%s source=%s estop=%s",
                              safetyStatusName(h.status), modeText(h.mode),
                              cmdSourceName(h.cmd_source), estopStateName(h.estop));

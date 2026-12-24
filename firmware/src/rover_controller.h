@@ -46,9 +46,8 @@ public:
     uint8_t  deviceHealth(uint8_t device) const;
     uint16_t deviceAgeMs(uint8_t device) const;
 
-    // NEW: a device driver checks in. Used for GNSS, power, Arm and Science.
-    // Encoders and steering use updateFeedback() today. Reports for the
-    // Jetson, C2 and the drive stage are ignored: the controller tracks those.
+    // NEW: a device driver checks in. Reports for the Jetson, C2 and the
+    // drive stage are ignored: the controller tracks those.
     void reportDevice(uint8_t device, const DeviceReport& report);
 
     // NEW: whether the Jetson's program has the USB port open. A closed port

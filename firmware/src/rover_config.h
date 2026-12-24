@@ -43,6 +43,9 @@ static const uint8_t MODE_MAX = MODE_AUTONOMOUS;
 
 static const int16_t OVER_CURRENT_CA = 4000;
 static const int16_t UNDERVOLTAGE_CV = 2000;
+// PROVISIONAL: a power reading beyond these is nonsense, not a real value.
+static const int16_t POWER_MAX_CV = 6000;
+static const int16_t POWER_MAX_CA = 20000;
 
 static const uint32_t FEEDBACK_STALE_MS = 150;
 static const uint32_t ESTOP_DEBOUNCE_MS = 15;

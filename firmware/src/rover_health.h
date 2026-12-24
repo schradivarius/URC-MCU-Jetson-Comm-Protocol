@@ -66,9 +66,8 @@ enum : uint8_t {
 const char* deviceName(uint8_t device);
 
 // What a device's driver tells us each time it checks on the device.
-// GNSS, power, Arm and Science report through RoverController::reportDevice().
-// Encoders and steering report through RoverController::updateFeedback()
-// today; a real driver for them can use reportDevice() too.
+// RoverCore::readDevices() fills one in for every device and hands it to
+// RoverController::reportDevice().
 struct DeviceReport {
     uint32_t last_update_ms;  // when NEW, valid data last arrived
     uint32_t last_heard_ms;   // when ANYTHING last came through from it, even old,

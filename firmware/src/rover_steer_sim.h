@@ -8,7 +8,7 @@
 namespace rover {
 static const int32_t  STEER_SIM_RATE_PER_S  = 2000;
 static const uint32_t STEER_SIM_MAX_STEP_MS = 1000;
-static const uint32_t STEER_STALE_MS        = 100;
+static const uint32_t STEER_STALE_MS        = FEEDBACK_STALE_MS;
 
 struct SteerFeedback {
     int16_t  commanded;

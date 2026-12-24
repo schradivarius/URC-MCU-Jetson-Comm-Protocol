@@ -53,6 +53,9 @@ firmware/                    C++ — runs on the Teensy 4.1
   rover_firmware.cpp           hardware wiring ONLY (serial, watchdog, pins)
   src/rover_config.h           every protocol + timing constant ─┐
   src/rover_protocol.*         message definitions + codec       │
+  src/rover_core.*             the control loop                  │
+  src/rover_devices.*          one interface per device          │
+  src/rover_sim_devices.*      simulated devices                 │
   src/rover_controller.*       command/safety state machine      │ pure C++,
   src/rover_health.*           health snapshot + device states   │
   src/rover_drive.*            drive/steering output stage       │ no Arduino
@@ -245,7 +248,7 @@ Stated plainly, so nobody builds on an unchecked assumption:
 - **`SRC_SRSR` watchdog bit mask is unverified.** It fails safe — an
   unrecognised reset cause reports nothing — but confirm it by deliberately
   hanging the loop once on the bench.
-- **Sensor I/O is stubbed** behind `readSensors()`. The drive stage is real and
+- **Sensor I/O is stubbed** behind the simulated devices in `rover_sim_devices.*`. The drive stage is real and
   unit-tested (`rover_drive.*`), but its output pins are placeholders and the
   PWM mode is unverified: `analogWrite()` suits a brushed H-bridge or a
   PWM-input ESC, while a hobby servo or a PPM-input ESC wants a 1–2 ms pulse in
