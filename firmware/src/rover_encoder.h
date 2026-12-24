@@ -8,7 +8,7 @@
 namespace rover {
 static const int32_t  ENCODER_TICKS_PER_REV = 2048;
 static const int32_t  ENCODER_MAX_RPM       = 120;
-static const uint32_t ENCODER_STALE_MS      = 100;
+static const uint32_t ENCODER_STALE_MS      = FEEDBACK_STALE_MS;
 static const uint32_t ENCODER_MAX_STEP_MS   = 100;
 
 struct EncoderFeedback {

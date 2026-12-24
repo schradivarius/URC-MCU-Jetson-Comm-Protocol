@@ -19,13 +19,17 @@ SIM_SOURCES = [
     protocol_root.firmware_src("rover_steer_sim.cpp"),
     protocol_root.firmware_src("rover_feedback_faults.cpp"),
     protocol_root.firmware_src("rover_health.cpp"),  # NEW (Task 7 part 5)
+    protocol_root.firmware_src("rover_core.cpp"),
+    protocol_root.firmware_src("rover_devices.cpp"),
+    protocol_root.firmware_src("rover_sim_devices.cpp"),
 ]
 SIM_HEADERS = [
     protocol_root.firmware_src(name)
     for name in ("rover_config.h", "rover_protocol.h", "rover_controller.h",
                  "rover_drive.h", "rover_drive_sim.h", "rover_encoder.h",
                  "rover_steer_sim.h", "rover_feedback_faults.h",
-                 "rover_health.h")
+                 "rover_health.h", "rover_core.h", "rover_devices.h",
+                 "rover_sim_devices.h")
 ]
 SIM_BINARY = os.path.join(protocol_root.build_dir(), "rover_sim")
 

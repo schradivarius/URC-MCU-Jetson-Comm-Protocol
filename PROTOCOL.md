@@ -1520,7 +1520,7 @@ How each device fits the rule:
 | Base station (C2) | — | We only hear about it through the Jetson. The Jetson says it is lost: `DISCONNECTED`. The Jetson itself went quiet, so our news is old: `STALE` |
 | Drive stage | — | Reports its own `OK` / `DEGRADED` / `FAULT` every loop |
 | Encoders, steering | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
-| GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet. They show `NOT_INITIALIZED` and change nothing until a driver reports for them (`*_FITTED` in `rover_config.h`) |
+| GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet, so simulated drivers report for them (§5.7). With no driver they show `NOT_INITIALIZED` and change nothing (`*_FITTED` in `rover_config.h`) |
 
 **2. How serious each device's problem is.** When a device is `STALE`,
 `DISCONNECTED` or `FAULT` (or is fitted but has never reported), the rover's
@@ -1554,6 +1554,53 @@ gives exactly the same answer as before: every `test_controller` test is
 unchanged. Device states can only change the status once a GNSS, power, Arm or
 Science driver starts reporting, or the Jetson's USB port closes. Tests:
 `tests/cpp/test_health.cpp`.
+
+### 5.7 The command path, the feedback path and the devices (Task 7 parts 1 and 7)
+
+**Nothing on the wire changes here, and `PROTOCOL_VERSION` stays 10.**
+
+`RoverCore` (`firmware/src/rover_core.*`) is the control loop. The Teensy and
+`tools/rover_sim` both run it, so the loop the tests exercise is the loop that
+gets flashed. Each job belongs to one module:
+
+| Question | Module |
+|---|---|
+| Who receives the frame? | `rover_firmware.cpp` / `rover_serial.*`, handed to `RoverCore::receive()` |
+| Is it valid? | `decodeControl()` in `rover_protocol.*` |
+| Is the sender allowed? | `RoverController::commandAuthorized()` |
+| Is it safe? | `RoverController::effectiveStop()` |
+| What drives the hardware? | `DriveModule` works out the outputs; `setMotorOutputs()` writes the pins |
+| Is a sensor reading valid? | `encoderValid()`, `steeringValid()`, ... in `rover_devices.*` |
+| Who reports the result? | `RoverController::health()` and `RoverCore::sendTelemetry()` |
+
+**One drive command, start to finish.** Bytes arrive in `linkPoll()` →
+`RoverCore::receive()` → `RoverController::ingestFrame()` validates it →
+`RoverCore::updateOutputs()` asks `commandedOutputs()`, which applies authority
+and safety → `DriveModule::update()` → `setMotorOutputs()`. `TELEOP` and
+`AUTONOMOUS` take the same path, and there is no other way to the pins.
+
+**One sensor fault, start to finish.** The encoder driver returns an impossible
+speed → `RoverCore::readDevices()` checks it with `encoderValid()` →
+`RoverController::reportDevice()` → `health()` shows `ENCODER` as `FAULT` and
+sets `ENCODER_FAULT` → `RoverCore::sendTelemetry()` puts it in `TELEM_POWER`.
+
+**Devices.** `rover_devices.h` has one interface each for the encoders,
+steering, GNSS, power, Arm and Science. `rover_sim_devices.*` implements them
+for hardware that is not ready. To add a real driver, implement the same
+interface and put it in `connectedDevices()` in `rover_firmware.cpp`; nothing
+else changes. A device with no driver shows `NOT_INITIALIZED`, not healthy.
+
+| Simulated device | States | Health state |
+|---|---|---|
+| Encoder | normal, zero motion / stale / invalid | `HEALTHY` / `STALE` / `FAULT` |
+| Steering | normal (moves to the target) / stale / invalid | `HEALTHY` / `STALE` / `FAULT` |
+| GNSS | fix / stale, no fix / invalid | `HEALTHY` / `STALE` / `FAULT` |
+| Power | normal / low voltage / invalid, fault | `HEALTHY` / `HEALTHY` plus `UNDERVOLTAGE` / `FAULT` |
+| Arm | ready, busy / fault / disconnected | `HEALTHY` / `FAULT` / `DISCONNECTED` |
+| Science | ready, busy, data ready / fault / disconnected | `HEALTHY` / `FAULT` / `DISCONNECTED` |
+
+GNSS that has never had a fix shows `NOT_INITIALIZED`. The `*_FITTED` flags are
+still `false`. Tests: `tests/cpp/test_core.cpp`.
 
 ## 6. Configuration constants
 
@@ -1819,7 +1866,7 @@ Verified to fail on an injected endianness change.
   fixed either way, and this is about what the controller and the autonomy
   stack *do* with them. Left as-is pending that call, because changing
   `effectiveStop()` changes safety behaviour.
-- **Motor and sensor I/O is stubbed** behind `readSensors()` and
+- **Motor and sensor I/O is stubbed** behind the simulated devices (§5.7) and
   `setMotorOutputs()` in `rover_firmware.cpp`.
 - **`SRC_SRSR` watchdog bit mask is unverified on hardware.** It fails safe,
   but confirm it by deliberately hanging the loop once on the bench.
@@ -1888,6 +1935,9 @@ Verified to fail on an injected endianness change.
 |---|---|---|
 | `firmware/rover_firmware.cpp` | Teensy 4.1 | Hardware wiring only |
 | `firmware/src/rover_protocol.*` | **Both** | Message definitions, CRC, codec |
+| `firmware/src/rover_core.*` | **Both** | The control loop: command path and feedback path (§5.7) |
+| `firmware/src/rover_devices.*` | **Both** | One interface per device, and what counts as a valid reading (§5.7) |
+| `firmware/src/rover_sim_devices.*` | **Both** | Simulated devices for hardware that is not ready (§5.7) |
 | `firmware/src/rover_controller.*` | **Both** | Command/safety state machine |
 | `firmware/src/rover_drive.*` | **Both** | Drive/steering output stage (§5.4) |
 | `host/rover_protocol.py` | Jetson | Python codec (pinned to the C++ one) |
