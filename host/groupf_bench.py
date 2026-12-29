@@ -7,7 +7,7 @@ groupf_bench.py -- interactive command sender for Group F scope verification.
 Keeps sending CONTROL at 20 Hz with whatever you last chose. Commands:
     drive 500   TELEOP drive +500 -> pin 2 ~1750 us
     steer 300   change steer only (pin 4)
-    stop        keep sending with STOP flag -> 1500 us
+    stop        keep sending with STOP flag -> 1500 us (type safe to release it)
     pause       stop sending (timeout / Jetson loss)
     safe        send SAFE, clears a latched FAULT
     status      print latest telemetry
@@ -102,6 +102,8 @@ def main():
                     print("usage: %s <number between -1000 and 1000>" % word)
                     continue
                 print("%.3f  now sending: %s" % (time.monotonic(), describe(state)))
+                if state["stop"]:
+                    print("STOP stays on until you type 'safe'. Then 'drive' works again.")
 
             now = time.monotonic()
             if now >= t_next:

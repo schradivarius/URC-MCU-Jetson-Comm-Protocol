@@ -65,6 +65,7 @@ static void allFresh(RoverController& ctl) {
 
 // Driving forward in TELEOP with everything working.
 static void drivingHealthy(RoverController& ctl) {
+    if (ctl.stopLatched()) sendFrame(ctl, MODE_TELEOP);
     sendFrame(ctl, MODE_TELEOP, 500);
     allFresh(ctl);
 }
