@@ -1,4 +1,4 @@
-# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.8)
+# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.10)
 
 **Scope:** Onboard computer (Jetson Orin Nano, candidate) ↔ embedded controller
 (**Teensy 4.1**, NXP i.MX RT1062, C++ / Teensyduino), over **USB serial (UART)**.
@@ -111,6 +111,45 @@
 > `FAULT_ENCODER_FAULT` (`0x0008`), defined since v0.3 and never once set by
 > anything, finally has a producer. `PROTOCOL_VERSION` is 8.
 >
+> **v0.9 — the rover knows when it has been E-stopped.** Task 6 Group C. The
+> fault bit `ESTOP_ACTIVE` has existed since v0.3 and nothing ever set it; v0.9
+> gives it a producer, and with it a fifth mode, `ESTOP` (4).
+>
+> The physical E-stop the rules mandate (2.a.v) cuts battery power and owes
+> nothing to this firmware — that has not changed and must not. What is new is
+> that **where the hardware offers a sense signal, the controller reads it**,
+> and two things follow:
+>
+> * **Everything stops, and the operator is told which kind of stop it is.**
+>   `ESTOP` is its own mode rather than another way into `FAULT`, because "a
+>   human hit the button" and "the link died" call for different responses from
+>   whoever is standing next to the rover.
+> * **Releasing the button does not resume motion.** The assertion latches, and
+>   only an operator-sourced `SAFE` command clears it (§5.5). A rover that
+>   springs back to life when the button pops out is the specific hazard Group C
+>   names, and it is a real one wherever logic power outlives actuator power.
+>
+> `ESTOP` is **not commandable**: `MODE_MAX` still stops at `AUTONOMOUS`, so a
+> frame asking for mode 4 is rejected like any undefined mode. Only hardware
+> asserts it. The wire layout is untouched — `TELEM_STATE.mode` has always been
+> a whole byte with 252 values spare — so v0.9 adds no frame and changes no
+> field width. `PROTOCOL_VERSION` is 9.
+>
+> **v0.10 — one status the base station can read at a glance.** Task 6 Group E.
+> Every problem the rover detects is sorted into Systems' three levels:
+>
+> * **SAFE** — nothing is wrong. This is a status, not the `SAFE` mode: a
+>   healthy rover driving in `TELEOP` reports mode `TELEOP`, status `SAFE`.
+> * **DEGRADED** — something is off but the rover still works. Clears by itself.
+> * **FAULT** — the rover is stopped, or something it needs is gone. Stays until
+>   the operator commands `SAFE`.
+>
+> The status rides in a new seventh frame, `TELEM_SAFETY` (`0x206`, §3.8),
+> together with the STOP and E-stop state and how long ago the Jetson was last
+> heard. That completes Task 6 E2's list. Telemetry is therefore **seven
+> frames** per cycle. The status only reports: it never changes what the rover
+> does. `PROTOCOL_VERSION` is 10.
+>
 > Full field tables with types, units, ranges, meanings and update rates are in
 > section 3.
 
@@ -134,11 +173,12 @@
 | Framing | SLIP (RFC 1055) around `id_low, id_high, <8 frame bytes>` (§2.3) |
 | Frame format | 11-bit message identifiers, **every frame 8 bytes** |
 | CONTROL rate | 20 Hz (1 frame per cycle) |
-| TELEMETRY rate | 20 Hz (6 frames per cycle = 120 frames/s) |
+| TELEMETRY rate | 20 Hz (7 frames per cycle = 140 frames/s) |
 | Byte order | Little-endian, written byte-by-byte (not struct-punned) |
 
-A framed message is at most 22 bytes on the wire, so seven per cycle is under
-3,100 bytes/s, far below what the link carries.
+A framed message is at most 22 bytes on the wire, so eight per cycle (one
+`CONTROL`, seven telemetry) is about 3,520 bytes/s, far below what the link
+carries.
 
 ### 2.1 Identifiers
 
@@ -156,6 +196,7 @@ still seed the CRC (§4.1).
 | **`0x203`** | `TELEM_STATE` | controller → Jetson | 8 | 20 Hz |
 | **`0x204`** | `TELEM_CMD_ECHO` | controller → Jetson | 8 | 20 Hz |
 | **`0x205`** | `TELEM_FEEDBACK` | controller → Jetson | 8 | 20 Hz |
+| **`0x206`** | `TELEM_SAFETY` *(v0.10)* | controller → Jetson | 8 | 20 Hz |
 
 ### 2.2 Frame envelope
 
@@ -173,12 +214,12 @@ Every frame, both directions, has the same shape:
 | `seq` | uint8 | frames | 0–255, **wraps** | Increments once per transmitted cycle. Receiver uses the delta: 1 healthy, 0 duplicate, >1 frames lost. |
 | `crc8` | uint8 | — | 0–255 | CRC-8/SAE-J1850 over the message id then bytes 0–6. See section 4. |
 
-**Why six 8-byte telemetry frames.** The 8-byte size is inherited from
-Classic CAN. Serial has no such limit, and collapsing the six frames into one
+**Why seven 8-byte telemetry frames.** The 8-byte size is inherited from
+Classic CAN. Serial has no such limit, and collapsing the seven frames into one
 packet is planned as the next protocol revision.
 
-**Snapshot tearing.** All six telemetry frames of one cycle carry the **same
-`seq`**. The Jetson therefore knows whether the six frames it holds came from
+**Snapshot tearing.** All seven telemetry frames of one cycle carry the **same
+`seq`**. The Jetson therefore knows whether the seven frames it holds came from
 one cycle or straddle two, and can discard or flag a torn snapshot instead of
 silently mixing a fresh encoder reading with a stale fault word.
 `host/jetson_test.py` counts torn snapshots; a clean link produces zero.
@@ -233,12 +274,12 @@ Nothing in either direction is "to be added later".
 | command source (Task 4) | `flags` bit 7 | bool |
 | checksum / CRC | `CONTROL` byte 7 | uint8 CRC-8 |
 
-**MCU → Jetson telemetry packet** — one logical packet, sent as six frames of
-a shared cycle (§2.2, §3.2–3.7):
+**MCU → Jetson telemetry packet** — one logical packet, sent as seven frames of
+a shared cycle (§2.2, §3.2–3.8):
 
 | Required field | Where | Type |
 |---|---|---|
-| sequence number | byte 6 of all six frames | uint8 |
+| sequence number | byte 6 of all seven frames | uint8 |
 | encoder values | `TELEM_DRIVE_L` / `_R` bytes 0–3 | int32 ×2 |
 | steering feedback | `TELEM_DRIVE_L` bytes 4–5 | int16 |
 | current status | `TELEM_POWER` bytes 0–1 | int16 |
@@ -258,7 +299,10 @@ a shared cycle (§2.2, §3.2–3.7):
 | encoder feedback age (Task 5) | `TELEM_FEEDBACK` bytes 0–1 | uint16 |
 | steering feedback age (Task 5) | `TELEM_FEEDBACK` bytes 2–3 | uint16 |
 | stale / invalid feedback (Task 5) | `TELEM_FEEDBACK` byte 5 | uint8 bitfield |
-| checksum / CRC | byte 7 of all six frames | uint8 CRC-8 |
+| overall safety status (Task 6 E) | `TELEM_SAFETY` byte 0 | uint8 enum |
+| STOP and E-stop state (Task 6 E) | `TELEM_SAFETY` byte 1 | uint8 bitfield |
+| Jetson heartbeat age (Task 6 E) | `TELEM_SAFETY` bytes 2–3 | uint16 |
+| checksum / CRC | byte 7 of all seven frames | uint8 CRC-8 |
 
 Task 4's feedback loop asks for six fields by name. Five were already here —
 current mode, controller health, command age and fault state, plus the
@@ -293,13 +337,13 @@ would only add a staleness question nobody needs to ask.
 
 #### 3.1.1 `mode` validation
 
-`mode` is a uint8 carrying 256 possible values where four are defined and
+`mode` is a uint8 carrying 256 possible values where five are defined and
 three may be commanded. Two separate questions follow, and conflating them was
 a real bug:
 
 | Question | Answer |
 |---|---|
-| May the Jetson *send* this value? (`isCommandableMode`) | `0`, `1`, `2`. **`SAFE` is valid** — a legitimate command meaning "do not move". `3=FAULT` is not: only the controller enters it. |
+| May the Jetson *send* this value? (`isCommandableMode`) | `0`, `1`, `2`. **`SAFE` is valid** — a legitimate command meaning "do not move". `3=FAULT` is not: only the controller enters it. Nor is `4=ESTOP` (v0.9): only hardware asserts it (§5.5). |
 | May the rover *move*? (`modePermitsMotion`) | `TELEOP` or `AUTONOMOUS` only — a **whitelist**. |
 
 **Requested mode vs. active mode.** `SAFE` means stopped *on purpose*.
@@ -310,6 +354,7 @@ actually running:
 
 | Situation | Active mode |
 |---|---|
+| The E-stop sense line is asserted, or its assertion is still latched (v0.9) | `ESTOP`, **latched** |
 | Boot, before any operator grant | `SAFE` |
 | In `TELEOP` or `AUTONOMOUS`, and no valid `CONTROL` for 300 ms (`COMM_TIMEOUT`) | `FAULT`, **latched** |
 | In `TELEOP`, and a frame reports `c2_lost = 1` | `FAULT`, **latched** |
@@ -645,7 +690,7 @@ left. Bits `0x0001`–`0x0040` keep their v0.3 values.
 |---|---|---|
 | `0x0001` | `COMM_TIMEOUT` | No valid CONTROL frame within the watchdog. In `TELEOP` or `AUTONOMOUS` it also latches `FAULT`, and the bit then stays set until `SAFE` (v0.7) |
 | `0x0002` | `OVER_CURRENT` | Current exceeded a threshold. **Critical** since v0.7: faults a moving rover, and blocks leaving `FAULT` while present |
-| `0x0004` | `ESTOP_ACTIVE` | A **soft** e-stop is engaged. Deliberately *not* the rules-mandated E-stop — see below. **Critical** since v0.7, like `OVER_CURRENT` |
+| `0x0004` | `ESTOP_ACTIVE` | The E-stop sense line is asserted, or its assertion is still latched. **Produced since v0.9** — defined in v0.3 and set by nothing until then (§5.5). Deliberately *not* the rules-mandated E-stop itself — see below |
 | `0x0008` | `ENCODER_FAULT` | Encoder reading invalid or stalled. **Produced since v0.8** — defined in v0.3 and set by nothing until then (§3.7) |
 | `0x0010` | `UNDERVOLTAGE` | Supply voltage below threshold |
 | `0x0020` | `FIRMWARE_FAULT` | This boot followed a watchdog reset (5.2) |
@@ -883,6 +928,7 @@ controller overrides it. Checked top to bottom, first match wins
 
 | # | Condition | Shown | Request |
 |---|---|---|---|
+| 0 | Active mode `ESTOP` (v0.9): the sense line is asserted or still latched (§5.5) | `FAULT` | ignored |
 | 1 | Active mode `FAULT`: a comm timeout, C2 loss or a critical fault in a motion mode, or a `FAULT` still latched from one (§3.1.1) | `FAULT` | ignored |
 | 2 | Mode `SAFE`, including at boot and with a silent Jetson | `OFF` | ignored |
 | 3 | Mode `TELEOP` | `TELEOP` | ignored — a human-driven rover never shows red or green |
@@ -1090,6 +1136,83 @@ CRC — and the only unclaimed byte in the whole set is `TELEM_STATE` byte 5,
 which cannot hold a source and two 16-bit ages. §2.1's priority ordering puts
 `0x205` last, which is right: it is the least urgent frame in the cycle.
 
+### 3.8 `TELEM_SAFETY` — `0x206`, DLC 8, 20 Hz *(v0.10)*
+
+The rover's overall safety status in one byte, in Systems' SAFE / DEGRADED /
+FAULT model, plus the STOP and E-stop state and how long ago the Jetson was
+last heard. Task 6 Group E.
+
+| Byte | Field | Type | Values | Meaning |
+|---|---|---|---|---|
+| 0 | `status` | uint8 | 0–2 | `0=SAFE` nothing is wrong, `1=DEGRADED` something is off but the rover still works, `2=FAULT` the rover is stopped or something it needs is gone. **3–255 reject the frame.** |
+| 1 | `flags` | uint8 | bits 0–3 | bit 0 `STOP`: the operator's STOP is in effect (also before the first command). bit 1 `ESTOP_ACTIVE`: the E-stop sense line reads pressed. bit 2 `ESTOP_LATCHED`: an E-stop was seen and not yet cleared by `SAFE`. bit 3 `FAULT_HELD`: the status is `FAULT` only because of a problem that has since cleared; send `SAFE`. Bits 4–7 are reserved and must be 0. |
+| 2–3 | `jetson_age_ms` | uint16 | 0…65534, `0xFFFF` = never | ms since the last frame from the Jetson, with the same reserved values as `cmd_age_ms`. Today it runs on the same clock as `cmd_age_ms`. It is its own field so the two can split later (Group A separates "the Jetson is talking" from "it sent a valid command") without changing this frame. |
+| 4–5 | reserved | — | 0 | Must be 0. Anything else rejects the frame. |
+
+**How the status is decided.** One function, `RoverController::safetyStatus()`,
+checks from worst to mildest, so the worst condition wins:
+
+| Condition | Status |
+|---|---|
+| Active mode `FAULT` or `ESTOP`: stopped by a fault, or by the E-stop | FAULT |
+| No Jetson connection (`jetson_link` = `LOST`), in any mode, including just after power-on | FAULT |
+| Over-current, or the drive stage reports `FAULT`, in any mode | FAULT |
+| Base-station link lost, in any mode, or a C2 loss held from `AUTONOMOUS` (below) | FAULT |
+| Any other fault bit: stale or impossible feedback, low battery, damaged or malformed frames, lost frames, a wrong-source command, a watchdog restart | DEGRADED |
+| *(Task 7 part 5)* A device's health state calls for it (§5.6): the Jetson's USB port closed, or a fitted power monitor missing or broken, is FAULT; GNSS, Arm or Science missing or broken is DEGRADED. GNSS, power, Arm and Science are not fitted yet | FAULT or DEGRADED |
+| `jetson_link` = `DEGRADED`, or the drive stage reports `DEGRADED` | DEGRADED |
+| None of the above | SAFE |
+
+The fault bits are sorted by `FAULT_LEVEL_BITS` and `DEGRADED_LEVEL_BITS` in
+`rover_protocol.h`. A bit in neither list counts as `FAULT`, so a new bit is
+never under-reported, and the test `every_named_fault_bit_has_a_level` fails
+until someone gives it a level. Each row above is also a row of the
+`STATUS_RULES` table in `tests/cpp/test_controller.cpp` (the `status:` lines in
+`make test-cpp`).
+
+**Clearing (Systems).** `DEGRADED` clears by itself when the problem goes away.
+`FAULT` stays until the operator commands `SAFE`; if the rover is already in
+`SAFE`, it clears when the problem does. Most `FAULT` causes already latch the
+`FAULT` or `ESTOP` mode, so they stay without anything new. The one that does
+not is a base-station link lost while `AUTONOMOUS`, where the rover is built to
+keep driving.
+
+**Base-station link lost while `AUTONOMOUS` — pending Systems.**
+`C2_AUTONOMY_FAULT_POLICY` in `rover_config.h`:
+
+| Policy | Status after the link comes back |
+|---|---|
+| `C2_FAULT_HOLD_UNTIL_SAFE` *(current: Systems' answer as given)* | stays `FAULT`, with `FAULT_HELD` set, until the operator commands `SAFE` |
+| `C2_FAULT_CLEAR_WITH_LINK` | back to `SAFE` (or whatever else applies) |
+
+Either way the rover keeps driving: the status reports, it never stops the
+rover (`the_status_does_not_change_what_the_rover_does`). Under the current
+policy, one radio dropout leaves the status at `FAULT` for the rest of an
+autonomous run, because the only way to clear it, `SAFE`, also ends the run.
+That trade-off is the open question for Systems.
+
+**The E-stop.** Systems: pressing the E-stop cuts all power, the Teensy
+included, so in practice the base station sees every frame stop. The
+`ESTOP_ACTIVE` and `ESTOP_LATCHED` flags can only show while the Teensy still
+has power, which is the case Group C's sense line covers (§5.5).
+
+**Task 6 E2 checklist.** Where each item E2 asks for is reported (new in bold):
+
+| Task 6 E2 item | Where |
+|---|---|
+| current operating mode | `TELEM_STATE.mode` |
+| active command source | `TELEM_FEEDBACK.cmd_source` |
+| commanded drive / steering | `TELEM_CMD_ECHO.drive_applied` / `steer_applied` |
+| measured drive / encoder feedback | `TELEM_DRIVE_L.enc_left`, `TELEM_DRIVE_R.enc_right` |
+| measured steering | `TELEM_DRIVE_L.steer_fb` |
+| command age | `TELEM_DRIVE_R.cmd_age_ms` |
+| Jetson heartbeat age / status | **`TELEM_SAFETY.jetson_age_ms`** / `TELEM_STATE.jetson_link` |
+| encoder age / steering age | `TELEM_FEEDBACK.encoder_age_ms` / `steer_age_ms` |
+| STOP state | **`TELEM_SAFETY.flags` bit 0** |
+| E-stop state | `TELEM_STATE.mode` = `ESTOP` and **`TELEM_SAFETY.flags` bits 1–2**; every frame stops when power is cut |
+| warning / fault flags | `TELEM_POWER.fault_status` |
+| current safe / degraded / fault status | **`TELEM_SAFETY.status`** |
+
 ## 4. Integrity
 
 | Concern | Provided by |
@@ -1148,9 +1271,10 @@ resulting stop is diagnosable rather than silent.
 
 ### 5.1 The fail-safe rule
 
-Five triggers — **comm timeout**, **explicit `stop`**, **any mode that does not
-positively permit motion**, **`autonomy_abort` while `AUTONOMOUS`**, and
-**`c2_lost` while `TELEOP`** — all force a stop through a single function,
+Six triggers — **comm timeout**, **explicit `stop`**, **any mode that does not
+positively permit motion**, **`autonomy_abort` while `AUTONOMOUS`**,
+**`c2_lost` while `TELEOP`**, and since v0.9 **an asserted or latched E-stop**
+(§5.5) — all force a stop through a single function,
 `RoverController::effectiveStop()`. (Since v0.7 a critical hardware fault reaches
 it through the same "mode does not permit motion" trigger, by way of `FAULT`;
 see below.) There is exactly one place in the codebase
@@ -1198,6 +1322,93 @@ authorised command arrives, with `FAULT_CMD_SOURCE` and
 hazard, and treating it as a stop would need a timer and more state for no
 behavioural gain. It would also make a mux bug look like a safety event, which
 is the fault-diagnosis mistake this protocol has already fixed once.
+
+### 5.5 E-stop, safe startup and safe reset (v0.9)
+
+Task 6 Group C asks for four things that are easy to conflate, so this section
+separates them.
+
+**Software safe stop is not the E-stop.** A safe stop is the firmware
+deliberately commanding zero: `effectiveStop()` is true, `commandedOutputs()`
+hands the drive stage zeros, and `DriveModule` refuses to energize, putting all
+three channels at `PWM_NEUTRAL_US` (§5.4). The rules-mandated E-stop (2.a.v) is
+a red button that opens the battery path. It stops the rover whether or not any
+code runs, and nothing here may be relied on in its place.
+
+**What the firmware can know.** If — and only if — the power architecture runs
+a sense signal to an MCU pin, `firmware/src/rover_estop.*` reads it.
+`PIN_ESTOP` and `ESTOP_ACTIVE_LOW` in `rover_firmware.cpp` are placeholders in
+the same sense as `PIN_DRIVE_L`: the pin number comes from Systems. Active-low
+with `INPUT_PULLUP` is the intended polarity, so a cut or unconnected sense
+wire reads as *asserted* — the fail-safe direction. Note the consequence on a
+bench rover with nothing wired to that pin: it will sit in `ESTOP` until the
+pin is grounded or the polarity flag is flipped.
+
+`EstopInput` debounces over `ESTOP_DEBOUNCE_MS` (15 ms): a change is believed
+only after the signal has held it continuously, and any flicker restarts the
+window, so contact bounce cannot manufacture a press *or* a release. The first
+reading after boot is taken as truth with no debounce, which is what lets a
+rover powered up with the button already down come out of `setup()` already in
+`ESTOP`. The debounce is affordable here precisely because the firmware is
+reporting rather than stopping; were it ever in the stopping path, the right
+shape would be to assert instantly and debounce only the release.
+
+The module takes a bool and a timestamp and touches no Arduino API, so
+`tests/cpp/test_estop.cpp` exercises it natively, rollover included.
+
+**Recovery is deliberate, never automatic.** The required sequence, and what
+the code does:
+
+| Stage | Active mode | Outputs |
+|---|---|---|
+| Sense line asserted | `ESTOP` | zero, drive stage de-energized |
+| Button physically released | `ESTOP` — still, because the assertion latched | zero |
+| Operator-sourced `SAFE` command accepted | `SAFE` | zero, latch cleared |
+| Operator grants a motion mode, then commands motion | `TELEOP` / `AUTONOMOUS` | commanded |
+
+Three refusals are worth stating, each with a test behind it. A `SAFE` command
+**while the button is still down** does not clear the latch, so a reset cannot
+be pre-armed to spring free on release. An **autonomy-sourced** `SAFE` does not
+clear it either: a robot may not un-E-stop itself. And while latched, any motion
+command is refused and reported, rather than silently queued.
+
+The clearing rule deliberately reuses the `FAULT` recovery shape (§3.1.7) —
+an operator asking for `SAFE` is the one gesture that means "I have looked at
+this". **The final procedure should match the Systems team's outline**; if they
+want a dedicated reset command or a physical key instead, the change is the
+first three lines of `requestMode()`.
+
+**Safe startup.** `RoverController`'s constructor, not a later assignment, sets
+`mode_ = SAFE`, `stop = true`, `c2_lost = true`, the indicator `OFF`, the fault
+word empty and `have_control_ = false` — so the command watchdog reads as
+tripped from the first loop and no command is honoured until a real frame
+arrives. `setup()` writes `PWM_NEUTRAL_US` to all three channels before
+anything else, reads the E-stop pin before arming the watchdog, and
+`detectBootFault()` raises `FIRMWARE_FAULT` if the last reset was the watchdog
+(§5.2). **Nothing in this firmware writes to EEPROM or flash**, so "no previous
+command is retained across a boot" is structural rather than merely intended.
+The controller cannot boot into motion.
+
+**Safe reset.** Pressing the Teensy's reset button mid-motion is the startup
+case plus the link: `setup()` runs again, the SLIP reader resynchronises on the
+next frame boundary (§2.3), the watchdog is tripped until a valid frame
+arrives, and the first frame must be both valid and authorised before
+`commandedOutputs()` returns anything but zero. Group C asks for this to be
+verified on hardware, which no host test can do. The bench procedure:
+
+1. Drive pins disconnected from the drive stage, a scope or logic analyser on
+   `PIN_DRIVE_L`/`R`/`STEER`. Confirm 1500 µs neutral on all three.
+2. Grant `TELEOP` and command motion; confirm the pulse widths move off
+   neutral and telemetry reports `TELEOP`.
+3. Press reset while motion is commanded. Confirm the pulses return to 1500 µs
+   and **stay** there, that telemetry restarts reporting `SAFE`, and that the
+   pre-reset command does not take effect when the host reconnects.
+4. Confirm motion resumes only after a fresh grant and a fresh command.
+
+Until that run happens this is reasoned from the source, not measured. Note
+also that no CI job compiles `firmware/rover_firmware.cpp` (§7), so the entry
+point's own wiring is covered by the host stub build and the bench, nothing
+else.
 
 ### 5.2 Surviving a firmware fault
 
@@ -1266,7 +1477,88 @@ Like `rover_protocol.*` and `rover_controller.*` it is pure C++ with no
 Arduino dependency, so `tests/cpp/test_drive.cpp` exercises it natively and
 `tools/rover_sim` links the same source the Teensy compiles.
 
-### 5.5 Command timeout and Jetson loss
+### 5.6 The rover health snapshot (Task 7 part 5)
+
+**Nothing on the wire changes here, and `PROTOCOL_VERSION` stays 10.** This
+section describes a structure inside the firmware. The Jetson keeps receiving
+exactly the bytes it received before.
+
+`firmware/src/rover_health.h` defines one picture of how healthy the rover is,
+and `RoverController::health()` fills it in. Safety, telemetry and diagnostics
+read the same picture, so they cannot disagree. It has three parts.
+
+**1. One health state per device**, from the same list for all of them. The
+devices are the Jetson, the base-station link (C2), the drive stage, steering,
+encoders, GNSS, power, Arm and Science.
+
+| State | Meaning |
+|---|---|
+| `NOT_INITIALIZED` | No good data from it yet since power-on |
+| `HEALTHY` | New data is arriving, and it makes sense |
+| `STALE` | Data is still being sent and read, but it is old or repeated: the Teensy reads it faster than the device updates it |
+| `DISCONNECTED` | A physical block: nothing is being read or sent at all |
+| `DEGRADED` | Still working, but not fully (for example, some Jetson messages lost) |
+| `FAULT` | It sends data that makes no sense, or says it is broken |
+
+`STALE` and `DISCONNECTED` are Systems' definitions (confirmed). They differ in
+*what* stopped, not in how long it has been, so each device has **one** time
+limit (`*_STALE_MS`). Each device driver reports two times: when new data last
+arrived, and when anything at all last came through (even old or repeated
+data), plus whether the hardware can see the link is broken. The rule, checked
+top to bottom:
+
+| What happened | State |
+|---|---|
+| Nothing good from it yet since power-on | `NOT_INITIALIZED` |
+| The hardware says the link is broken (cable out, USB port closed) | `DISCONNECTED`, straight away |
+| Nothing at all heard for the time limit | `DISCONNECTED` |
+| Still heard from, but no new data for the time limit | `STALE` |
+| New data, but it makes no sense, or the device says it is broken | `FAULT` |
+| Otherwise | `HEALTHY` |
+
+How each device fits the rule:
+
+| Device | Time limit | Notes |
+|---|---|---|
+| Jetson | `WATCHDOG_TIMEOUT_MS` | Frames still arriving but none usable (all damaged, say): `STALE`. No frames at all, or its USB port closed: `DISCONNECTED`. Recently lost or damaged frames: `DEGRADED`. The USB port closing is kept apart from `COMM_TIMEOUT` (Task 7 part 4) |
+| Base station (C2) | — | We only hear about it through the Jetson. The Jetson says it is lost: `DISCONNECTED`. The Jetson itself went quiet, so our news is old: `STALE` |
+| Drive stage | — | Reports its own `OK` / `DEGRADED` / `FAULT` every loop |
+| Encoders, steering | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
+| GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet. They show `NOT_INITIALIZED` and change nothing until a driver reports for them (`*_FITTED` in `rover_config.h`) |
+
+**2. How serious each device's problem is.** When a device is `STALE`,
+`DISCONNECTED` or `FAULT` (or is fitted but has never reported), the rover's
+status is at least:
+
+| Device | Level |
+|---|---|
+| Jetson, base station, drive stage | `FAULT` (as Task 6 E already did) |
+| Steering, encoders | `DEGRADED` (as Task 6 E already did) |
+| GNSS, Arm, Science | `DEGRADED` (provisional) |
+| Power | `FAULT` (provisional) |
+
+A device in `DEGRADED` makes the rover `DEGRADED`. Losing the Arm or Science
+module is only `DEGRADED`, so the rover keeps driving ("do not stop the rover
+for every minor issue"). The status only *describes* the rover: this part does
+not change modes or stop anything.
+
+**3. Rover-wide problems stay in the 16-bit fault word.** Systems' answer
+(confirmed): per-device detail lives in each device's health state, which is
+the industry-standard place for it. So the `fault_status` word of
+`TELEM_POWER` (§3.4) is unchanged and no flags are added. The snapshot splits
+it into `warnings` (DEGRADED level, §3.8) and `faults` (FAULT level). The
+snapshot also holds the mode, active command source, command age, E-stop
+(`CLEAR`, `PRESSED`, or `LATCHED` until the operator sends `SAFE`), the
+SAFE/DEGRADED/FAULT status (the same value as `TELEM_SAFETY`), and the age of
+each device's newest good data.
+
+`safetyStatus()` now takes the worse of the fault word's level and the worst
+level any device's state calls for. For the devices the rover has today, that
+gives exactly the same answer as before: every `test_controller` test is
+unchanged. Device states can only change the status once a GNSS, power, Arm or
+Science driver starts reporting, or the Jetson's USB port closes. Tests:
+`tests/cpp/test_health.cpp`.
+### 5.7 Command timeout and Jetson loss
 
 Two timers, both measured from the last **valid accepted** `CONTROL` frame. A
 frame with a bad CRC, bad framing or an invalid field does not reset either.
@@ -1317,6 +1609,8 @@ in `rover_protocol.h` beside the structs they describe.
 | Constant | Value | Notes |
 |---|---|---|
 | `CONTROL` rate | 20 Hz | 1 frame per cycle (`CONTROL_RATE_HZ`, Jetson side) |
+| `TELEMETRY` rate | 20 Hz | 7 frames per cycle |
+| `WATCHDOG_TIMEOUT_MS` | 300 | 6× the control period. `DEFAULT_WATCHDOG_TIMEOUT_MS` in C++ |
 | `TELEMETRY` rate | 20 Hz | 6 frames per cycle |
 | `COMMAND_TIMEOUT_MS` | 300 | Motion command goes stale (§5.5). `WATCHDOG_TIMEOUT_MS` / `DEFAULT_WATCHDOG_TIMEOUT_MS` are aliases |
 | `JETSON_LINK_TIMEOUT_MS` | 500 | Jetson declared lost (§5.5) |
@@ -1337,16 +1631,20 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 
 | Constant | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 7 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
+| `PROTOCOL_VERSION` | 10 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
 | `SERIAL_BAUD_HZ` | 115200 | Host and firmware must match; ignored by native USB |
 | `CAN_ID_*` | `0x100`, `0x200`–`0x204` | §2.1 |
 | `FRAME_DLC`, `FRAME_PAYLOAD` | 8, 6 | Plus `FRAME_SEQ_OFFSET` 6 and `FRAME_CRC_OFFSET` 7 |
-| `MODE_*`, `MODE_MAX` | 0, 1, 2, 3 | `MODE_MAX` is 2, the highest commandable mode. `MODE_FAULT` (3) is reported but never commanded (§3.1.1) |
+| `MODE_*`, `MODE_MAX` | 0, 1, 2, 3, 4 | `MODE_MAX` is 2, the highest commandable mode. `MODE_FAULT` (3) and `MODE_ESTOP` (4) are reported but never commanded (§3.1.1) |
+| `ESTOP_DEBOUNCE_MS` | 15 | How long the E-stop sense line must hold a value before it is believed (§5.5) |
 | `CMD_MIN`, `CMD_MAX` | −1000, 1000 | Valid `drive_cmd`/`steer_cmd` range (§3.1.4) |
 | `OVER_CURRENT_CA` | 4000 | 40.00 A, placeholder (C++ only) |
 | `UNDERVOLTAGE_CV` | 2000 | 20.00 V, placeholder (C++ only) |
 | `PWM_NEUTRAL_US` | 1500 | Servo/ESC neutral pulse width (§5.4) |
 | `PWM_SPAN_US` | 500 | Full scale either side of neutral, so `CMD_MIN..CMD_MAX` maps onto 1000–2000 µs |
+| `C2_AUTONOMY_FAULT_POLICY` | `C2_FAULT_HOLD_UNTIL_SAFE` | **v0.10, pending Systems.** Whether the safety status stays `FAULT` after a base-station link lost in `AUTONOMOUS` comes back (§3.8). Reporting only (C++ only) |
+| `GNSS_STALE_MS`, `POWER_STALE_MS`, `ARM_STALE_MS`, `SCIENCE_STALE_MS` | 2000, 500, 500, 500 | **Provisional.** How long the device may go without new data. After that it is `STALE` if it still answers, or `DISCONNECTED` if nothing is heard (§5.6). The Jetson uses `WATCHDOG_TIMEOUT_MS`, and encoders and steering use `FEEDBACK_STALE_MS`. Reporting only (C++ only) |
+| `GNSS_FITTED`, `POWER_FITTED`, `ARM_FITTED`, `SCIENCE_FITTED` | `false` | Whether the rover has that device yet. If it does and the device never reports, that counts as a problem (§5.6, C++ only) |
 
 ## 7. Demonstration and tests — no hardware required
 
@@ -1478,6 +1776,9 @@ Verified to fail on an injected endianness change.
 
 ## 9. Known placeholders
 
+- **Device health states are not sent to the Jetson yet** (§5.6). That is
+  Task 7 part 6: nine 4-bit states fit in one frame's 6 data bytes. The time
+  limits and levels for GNSS, power, Arm and Science are provisional.
 - **`drive_cmd`/`steer_cmd` scaling** is unitless ±1000; expect real units once
   motors and steering geometry are chosen.
 - **Two encoders and one aggregate current reading.** A 6-wheel rover needs
@@ -1596,15 +1897,23 @@ Verified to fail on an injected endianness change.
   `rover_protocol.cpp` plus `_TRANSITIONS` in `host/rover_protocol.py`, and
   `the_transition_table_matches_the_spec` and the golden vectors will point at
   both.
-- **The Systems spec's newer mode states are not implemented.** v0.7 brings
-  `SAFE`, `TELEOP`, `AUTONOMOUS` and `FAULT` in line with the spec and adds no
-  new states. Adding one is a wire change, since `isCommandableMode()` rejects
+- **The Systems spec's newer mode states are not implemented.** v0.7 brought
+  `SAFE`, `TELEOP`, `AUTONOMOUS` and `FAULT` in line with the spec, and v0.9
+  adds `ESTOP` (§5.5); any others in the spec are still missing. Adding one is a wire change, since `isCommandableMode()` rejects
   any mode a controller does not implement (§3.1.1). Every controller must
   learn a new state before any host sends it.
-- **Nothing produces `ESTOP_ACTIVE` yet.** It is in `FAULT_CRITICAL_MASK`, so
-  the latch is ready for a soft e-stop, but no soft e-stop exists (§3.4).
-  Today the only critical hardware inputs that can actually fire are
-  over-current and a drive-stage `FAULT`.
+- **`PIN_ESTOP` is a placeholder, and the sense line may not exist.** v0.9
+  produces `ESTOP_ACTIVE` from a debounced input (§5.5), but the pin number is
+  a guess and the polarity an assumption until Systems confirms both. The
+  prior question is whether the power design offers the signal at all: if the
+  E-stop kills logic power along with actuator power, the controller simply
+  dies and reboots `SAFE`, and §5.5's latch never runs. It earns its keep only
+  where logic power outlives actuator power.
+- **`ESTOP_ACTIVE` remains in `FAULT_CRITICAL_MASK` but no longer reaches it.**
+  The bit is now raised in `faultWord()` for telemetry, while `MODE_ESTOP`
+  handles the behaviour, so the critical-mask path is not how an E-stop stops
+  the rover. The mask entry is harmless and would matter again only if some
+  future input fed `ESTOP_ACTIVE` in as a hardware fault.
 - **A drive-stage `FAULT` needs a reboot to clear.** `DriveModule` latches its
   range fault for the whole session, and v0.7 refuses `FAULT` → `SAFE` while
   any critical fault is present, so the rover cannot leave `FAULT` again (§3.5).

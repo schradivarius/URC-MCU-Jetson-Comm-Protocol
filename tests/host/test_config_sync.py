@@ -27,11 +27,13 @@ SHARED = {
     "CAN_ID_TELEM_STATE":    "CAN_ID_TELEM_STATE",
     "CAN_ID_TELEM_CMD_ECHO": "CAN_ID_TELEM_CMD_ECHO",
     "CAN_ID_TELEM_FEEDBACK": "CAN_ID_TELEM_FEEDBACK",
+    "CAN_ID_TELEM_SAFETY":   "CAN_ID_TELEM_SAFETY",
     "FEEDBACK_STALE_MS":     "FEEDBACK_STALE_MS",
     "MODE_SAFE":             "MODE_SAFE",
     "MODE_TELEOP":           "MODE_TELEOP",
     "MODE_AUTONOMOUS":       "MODE_AUTONOMOUS",
     "MODE_FAULT":            "MODE_FAULT",
+    "MODE_ESTOP":            "MODE_ESTOP",
     "CMD_MIN":               "CMD_MIN",
     "CMD_MAX":               "CMD_MAX",
     "PWM_NEUTRAL_US":        "PWM_NEUTRAL_US",
@@ -41,7 +43,12 @@ SHARED = {
 FRAME_GEOMETRY = ("FRAME_DLC", "FRAME_PAYLOAD", "FRAME_SEQ_OFFSET",
                   "FRAME_CRC_OFFSET")
 
-FIRMWARE_ONLY = ("HW_WATCHDOG_MS", "OVER_CURRENT_CA", "UNDERVOLTAGE_CV")
+FIRMWARE_ONLY = ("HW_WATCHDOG_MS", "OVER_CURRENT_CA", "UNDERVOLTAGE_CV",
+                 "C2_FAULT_HOLD_UNTIL_SAFE", "C2_FAULT_CLEAR_WITH_LINK",
+                 # NEW (Task 7 part 5): the health snapshot's time limits. None
+                 # of them go on the wire, so the Jetson does not need a copy.
+                 "GNSS_STALE_MS", "POWER_STALE_MS", "ARM_STALE_MS",
+                 "SCIENCE_STALE_MS")
 
 
 def cpp_constants():
@@ -80,7 +87,8 @@ class TestConfigSync(unittest.TestCase):
     def test_payload_layouts_fit_the_frame(self):
         import struct
         for name in ("CONTROL_FMT", "DRIVE_L_FMT", "DRIVE_R_FMT",
-                     "POWER_FMT", "STATE_FMT", "ECHO_FMT"):
+                     "POWER_FMT", "STATE_FMT", "ECHO_FMT", "FEEDBACK_FMT",
+                     "SAFETY_FMT"):
             self.assertEqual(struct.calcsize(getattr(rp, name)),
                              self.cpp["FRAME_PAYLOAD"],
                              "%s is not FRAME_PAYLOAD bytes" % name)
@@ -93,6 +101,18 @@ class TestConfigSync(unittest.TestCase):
 
     def test_mode_max_is_the_highest_commandable_mode(self):
         self.assertEqual(cfg.MODE_MAX, max(rp.COMMANDABLE_MODES))
+
+    def test_estop_is_not_a_commandable_mode(self):
+        self.assertNotIn(cfg.MODE_ESTOP, rp.COMMANDABLE_MODES)
+        self.assertNotIn(cfg.MODE_ESTOP, rp.MOTION_MODES)
+        self.assertGreater(cfg.MODE_ESTOP, cfg.MODE_MAX)
+
+    def test_every_mode_has_a_name(self):
+        for mode in (cfg.MODE_SAFE, cfg.MODE_TELEOP, cfg.MODE_AUTONOMOUS,
+                     cfg.MODE_FAULT, cfg.MODE_ESTOP):
+            self.assertIn(mode, rp.MODE_NAMES)
+        self.assertEqual(len(set(rp.MODE_NAMES.values())),
+                         len(rp.MODE_NAMES))
 
     def test_link_timeout_is_longer_than_a_telemetry_period(self):
         self.assertGreater(cfg.LINK_TIMEOUT_S * 1000, cfg.TELEMETRY_PERIOD_MS)
