@@ -173,6 +173,11 @@ bool RoverController::watchdogTripped() const {
     return elapsedSinceControl() >= watchdog_timeout_ms_;
 }
 
+bool RoverController::jetsonLinkLost() const {
+    if (!have_control_) return true;
+    return elapsedSinceControl() >= JETSON_LINK_TIMEOUT_MS;
+}
+
 uint8_t RoverController::activeMode() const {
     if (estop_active_ || estop_latched_)
         return MODE_ESTOP;
@@ -218,7 +223,9 @@ bool RoverController::returnRequestActive() const {
 }
 
 void RoverController::commandedOutputs(int16_t& drive, int16_t& steer) const {
-    if (effectiveStop() || !commandAuthorized()) { drive = 0; steer = 0; return; }
+    if (watchdogTripped() || effectiveStop() || !commandAuthorized()) {
+        drive = 0; steer = 0; return;
+    }
     drive = last_control_.drive_cmd;
     steer = last_control_.steer_cmd;
 }
@@ -243,8 +250,8 @@ bool RoverController::recentlyDegraded() const {
 }
 
 uint8_t RoverController::jetsonLinkState() const {
-    if (watchdogTripped()) return LINK_LOST;
-    if (recentlyDegraded()) return LINK_DEGRADED;
+    if (jetsonLinkLost()) return LINK_LOST;
+    if (watchdogTripped() || recentlyDegraded()) return LINK_DEGRADED;
     return LINK_OK;
 }
 
@@ -297,6 +304,7 @@ uint16_t RoverController::faultWord(uint16_t sensor_faults, uint16_t extra_fault
     faults |= hw_faults_;
     if (watchdogTripped()) faults |= FAULT_COMM_TIMEOUT;
     if (estop_active_ || estop_latched_) faults |= FAULT_ESTOP_ACTIVE;
+    if (jetsonLinkLost())  faults |= FAULT_JETSON_LINK_LOST;
     faults |= latched_faults_;
     if (encoderStale() || steerStale()) faults |= FAULT_STALE_FEEDBACK;
     if (encoderInvalid())               faults |= FAULT_ENCODER_FAULT;
