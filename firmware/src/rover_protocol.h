@@ -70,7 +70,8 @@ enum : uint8_t {
 // NEW (Task 6 E1): which fault bits are FAULT level and which are DEGRADED.
 // A bit in neither list counts as FAULT, so a new bit is never under-reported.
 static const uint16_t FAULT_LEVEL_BITS =
-    FAULT_OVER_CURRENT | FAULT_ESTOP_ACTIVE | FAULT_C2_LINK_LOST;
+    FAULT_OVER_CURRENT | FAULT_ESTOP_ACTIVE | FAULT_C2_LINK_LOST |
+    FAULT_JETSON_LINK_LOST;
 static const uint16_t DEGRADED_LEVEL_BITS =
     FAULT_COMM_TIMEOUT | FAULT_ENCODER_FAULT | FAULT_UNDERVOLTAGE |
     FAULT_FIRMWARE_FAULT | FAULT_PROTOCOL_ERROR | FAULT_SEQ_GAP |

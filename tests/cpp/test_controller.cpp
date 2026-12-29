@@ -1792,6 +1792,8 @@ static void the_status_and_the_fault_word_agree() {
     CHECK(ctl.buildPower(0, 2400, FAULT_UNDERVOLTAGE).fault_status & FAULT_UNDERVOLTAGE);
     CHECK_EQ(ctl.buildSafety(FAULT_UNDERVOLTAGE).status, SAFETY_STATUS_DEGRADED);
     CHECK_EQ(ctl.buildSafety().status, SAFETY_STATUS_SAFE);
+}
+
 static void command_timeout_zeroes_drive_and_steering() {
     const uint8_t modes[] = {MODE_TELEOP, MODE_AUTONOMOUS};
     for (uint8_t mode : modes) {

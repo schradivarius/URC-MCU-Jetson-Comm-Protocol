@@ -307,7 +307,7 @@ static void the_snapshot_just_after_power_on() {
     }
 
     // The same flags Task 6 E already sent: no command yet, no sensor data yet.
-    CHECK_EQ(h.faults, 0u);
+    CHECK_EQ(h.faults, FAULT_JETSON_LINK_LOST);
     CHECK_EQ(h.warnings, FAULT_COMM_TIMEOUT | FAULT_STALE_FEEDBACK);
     checkAgreesWithTelemetry(ctl);
 }

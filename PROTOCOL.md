@@ -702,7 +702,7 @@ left. Bits `0x0001`–`0x0040` keep their v0.3 values.
 | `0x0800` | `STALE_FEEDBACK` | **v0.8.** A feedback channel has not been refreshed within `FEEDBACK_STALE_MS`, so the controller will not vouch for the value it is still reporting. Which channel is in `TELEM_FEEDBACK.flags` (§3.7). Self-clearing. **Reported only** — the safe-state response is Task 6 |
 | `0x1000` | `STEERING_FAULT` | **v0.8.** Steering feedback outside `CMD_MIN … CMD_MAX`, i.e. a value the actuator could not produce. Self-clearing. Reported only |
 | `0x2000` | *reserved* | `MODE_CONFLICT` (Task 6 Group A) |
-| `0x4000` | `JETSON_LINK_LOST` | No valid `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.5). Self-clearing |
+| `0x4000` | `JETSON_LINK_LOST` | No valid `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.7). Self-clearing |
 | `0x8000` | *reserved* | |
 
 `PROTOCOL_ERROR`, `CRC_ERROR` and `SEQ_GAP` all self-clear when a valid,
@@ -780,7 +780,7 @@ that target.
 `jetson_link` the controller measures for itself: `LINK_LOST` after
 `JETSON_LINK_TIMEOUT_MS` (500 ms) with no valid frame, `LINK_DEGRADED` once the
 command times out (300 ms) or after a sequence gap or CRC error within the last
-`LINK_DEGRADED_HOLD_MS`, otherwise `LINK_OK` (§5.5).
+`LINK_DEGRADED_HOLD_MS`, otherwise `LINK_OK` (§5.7).
 
 `c2_link` it cannot measure at all — it has no radio — so the field is only
 ever the `c2_lost` bit the Jetson forwarded, mapped by `c2LinkState()`:
@@ -1558,6 +1558,7 @@ gives exactly the same answer as before: every `test_controller` test is
 unchanged. Device states can only change the status once a GNSS, power, Arm or
 Science driver starts reporting, or the Jetson's USB port closes. Tests:
 `tests/cpp/test_health.cpp`.
+
 ### 5.7 Command timeout and Jetson loss
 
 Two timers, both measured from the last **valid accepted** `CONTROL` frame. A
@@ -1610,10 +1611,8 @@ in `rover_protocol.h` beside the structs they describe.
 |---|---|---|
 | `CONTROL` rate | 20 Hz | 1 frame per cycle (`CONTROL_RATE_HZ`, Jetson side) |
 | `TELEMETRY` rate | 20 Hz | 7 frames per cycle |
-| `WATCHDOG_TIMEOUT_MS` | 300 | 6× the control period. `DEFAULT_WATCHDOG_TIMEOUT_MS` in C++ |
-| `TELEMETRY` rate | 20 Hz | 6 frames per cycle |
-| `COMMAND_TIMEOUT_MS` | 300 | Motion command goes stale (§5.5). `WATCHDOG_TIMEOUT_MS` / `DEFAULT_WATCHDOG_TIMEOUT_MS` are aliases |
-| `JETSON_LINK_TIMEOUT_MS` | 500 | Jetson declared lost (§5.5) |
+| `COMMAND_TIMEOUT_MS` | 300 | Motion command goes stale (§5.7). `WATCHDOG_TIMEOUT_MS` / `DEFAULT_WATCHDOG_TIMEOUT_MS` are aliases |
+| `JETSON_LINK_TIMEOUT_MS` | 500 | Jetson declared lost (§5.7) |
 | `TELEMETRY_PERIOD_MS` | 50 | `DEFAULT_TELEMETRY_PERIOD_MS` in C++ |
 | `LINK_DEGRADED_HOLD_MS` | 1000 | How long a gap or CRC error keeps the link `DEGRADED` |
 | `HW_WATCHDOG_MS` | 1000 | Teensy reset if the loop stalls (C++ only) |
