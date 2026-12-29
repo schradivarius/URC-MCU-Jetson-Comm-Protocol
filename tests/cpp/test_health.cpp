@@ -33,7 +33,7 @@ static uint8_t g_seq = 0;
 static uint8_t buildFrame(uint8_t* buf, uint8_t mode, int16_t drive,
                           bool stop, bool c2_lost) {
     ControlMsg m;
-    m.drive_cmd = drive; m.steer_cmd = 0; m.mode = mode; m.stop = stop;
+    m.drive_cmd = drive; m.rotate_cmd = 0; m.mode = mode; m.stop = stop;
     m.autonomy_abort = false; m.return_request = false;
     m.indicator_request = INDICATOR_OFF; m.c2_lost = c2_lost;
     m.from_autonomy = false; m.seq = ++g_seq;
@@ -57,7 +57,7 @@ static bool sendDamagedFrame(RoverController& ctl) {
     return ctl.ingestFrame(CAN_ID_CONTROL, buf, len);
 }
 
-// The drive stage, encoders and steering all report "fine, up to date".
+// The drive stage, encoders and rotation all report "fine, up to date".
 static void allFresh(RoverController& ctl) {
     ctl.updateFaults(0, CTRL_HEALTH_OK);
     ctl.updateFeedback(g_now, true, g_now, true);
@@ -96,7 +96,7 @@ static DeviceReport goodReport() { return DeviceReport{g_now, g_now, true, true,
 
 // The devices that send us data, so each one has a time limit.
 static const uint8_t TIMED_DEVICES[] = {
-    DEVICE_JETSON, DEVICE_STEERING, DEVICE_ENCODER, DEVICE_GNSS,
+    DEVICE_JETSON, DEVICE_ROTATION, DEVICE_ENCODER, DEVICE_GNSS,
     DEVICE_POWER, DEVICE_ARM, DEVICE_SCIENCE,
 };
 
@@ -112,7 +112,7 @@ static void checkAgreesWithTelemetry(const RoverController& ctl, uint16_t sensor
     CHECK_EQ(h.cmd_source, ctl.buildFeedback().cmd_source);
     CHECK_EQ(h.cmd_age_ms, ctl.buildDriveR(0).cmd_age_ms);
     CHECK_EQ(h.device_age_ms[DEVICE_ENCODER], ctl.buildFeedback().encoder_age_ms);
-    CHECK_EQ(h.device_age_ms[DEVICE_STEERING], ctl.buildFeedback().steer_age_ms);
+    CHECK_EQ(h.device_age_ms[DEVICE_ROTATION], ctl.buildFeedback().rotation_age_ms);
     CHECK_EQ(h.device_age_ms[DEVICE_JETSON], ctl.buildSafety().jetson_age_ms);
 
     // A flag is a warning or a fault, never both, and warnings are only the
@@ -220,14 +220,14 @@ static void missing_means_stale_disconnected_or_fitted_but_never_heard() {
 
 static void every_device_that_sends_data_has_a_time_limit() {
     for (uint8_t d : TIMED_DEVICES) CHECK(deviceLimits(d).stale_ms > 0);
-    // The rover always has a Jetson, encoders and steering.
+    // The rover always has a Jetson, encoders and rotation.
     CHECK(deviceLimits(DEVICE_JETSON).fitted);
     CHECK(deviceLimits(DEVICE_ENCODER).fitted);
-    CHECK(deviceLimits(DEVICE_STEERING).fitted);
+    CHECK(deviceLimits(DEVICE_ROTATION).fitted);
     // The limits that already existed are reused, not copied.
     CHECK_EQ(deviceLimits(DEVICE_JETSON).stale_ms, DEFAULT_WATCHDOG_TIMEOUT_MS);
     CHECK_EQ(deviceLimits(DEVICE_ENCODER).stale_ms, FEEDBACK_STALE_MS);
-    CHECK_EQ(deviceLimits(DEVICE_STEERING).stale_ms, FEEDBACK_STALE_MS);
+    CHECK_EQ(deviceLimits(DEVICE_ROTATION).stale_ms, FEEDBACK_STALE_MS);
     // The newer devices use their own settings from rover_config.h.
     CHECK_EQ(deviceLimits(DEVICE_GNSS).stale_ms, GNSS_STALE_MS);
     CHECK_EQ(deviceLimits(DEVICE_POWER).stale_ms, POWER_STALE_MS);
@@ -263,7 +263,7 @@ static void each_device_has_the_agreed_level() {
     CHECK_EQ(deviceProblemLevel(DEVICE_DRIVE),    SAFETY_STATUS_FAULT);
     CHECK_EQ(deviceProblemLevel(DEVICE_POWER),    SAFETY_STATUS_FAULT);
     // DEGRADED: the rover still works without it.
-    CHECK_EQ(deviceProblemLevel(DEVICE_STEERING), SAFETY_STATUS_DEGRADED);
+    CHECK_EQ(deviceProblemLevel(DEVICE_ROTATION), SAFETY_STATUS_DEGRADED);
     CHECK_EQ(deviceProblemLevel(DEVICE_ENCODER),  SAFETY_STATUS_DEGRADED);
     CHECK_EQ(deviceProblemLevel(DEVICE_GNSS),     SAFETY_STATUS_DEGRADED);
     CHECK_EQ(deviceProblemLevel(DEVICE_ARM),      SAFETY_STATUS_DEGRADED);
@@ -328,7 +328,7 @@ static void the_snapshot_of_a_healthy_rover_driving_in_teleop() {
     CHECK_EQ(h.device[DEVICE_JETSON],   HEALTH_HEALTHY);
     CHECK_EQ(h.device[DEVICE_C2],       HEALTH_HEALTHY);
     CHECK_EQ(h.device[DEVICE_DRIVE],    HEALTH_HEALTHY);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_HEALTHY);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_HEALTHY);
     CHECK_EQ(h.device[DEVICE_ENCODER],  HEALTH_HEALTHY);
     // Not on the rover yet, so nothing has reported:
     CHECK_EQ(h.device[DEVICE_GNSS],     HEALTH_NOT_INITIALIZED);
@@ -361,7 +361,7 @@ static void the_snapshot_says_what_is_healthy_stale_and_missing() {
     }
     RoverHealth h = ctl.health();
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_STALE);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_HEALTHY);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_HEALTHY);
     CHECK_EQ(h.device[DEVICE_JETSON], HEALTH_HEALTHY);
     CHECK_EQ(h.device_age_ms[DEVICE_ENCODER], FEEDBACK_STALE_MS);
     CHECK(h.warnings & FAULT_STALE_FEEDBACK);  // the flag Task 6 E already had
@@ -398,7 +398,7 @@ static void feedback_that_stops_completely_is_disconnected() {
     }
     RoverHealth h = ctl.health();
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_DISCONNECTED);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_DISCONNECTED);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_DISCONNECTED);
     CHECK(h.warnings & FAULT_STALE_FEEDBACK);
     CHECK_EQ(h.status, SAFETY_STATUS_DEGRADED);
     checkAgreesWithTelemetry(ctl);
@@ -407,13 +407,13 @@ static void feedback_that_stops_completely_is_disconnected() {
     ctl.updateFeedback(last_data, true, last_data, true);
     h = ctl.health();
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_STALE);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_STALE);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_STALE);
 
     // New values: HEALTHY.
     allFresh(ctl);
     h = ctl.health();
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_HEALTHY);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_HEALTHY);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_HEALTHY);
     CHECK_EQ(h.status, SAFETY_STATUS_SAFE);
 }
 
@@ -438,7 +438,7 @@ static void several_problems_show_at_the_same_time() {
     CHECK_EQ(h.status, SAFETY_STATUS_FAULT);
     CHECK_EQ(h.device[DEVICE_C2], HEALTH_DISCONNECTED);
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_STALE);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_HEALTHY);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_HEALTHY);
 
     const char* names[16];
     CHECK_EQ(faultNames(h.faultWord(), names, 16), 4u);
@@ -537,7 +537,7 @@ static void nonsense_from_a_device_puts_that_device_in_fault() {
     CHECK_EQ(h.status, SAFETY_STATUS_DEGRADED);
     CHECK_EQ(ctl.getCommandedDrive(), 500);
 
-    // Encoders and steering also keep the flags Task 6 E already sent.
+    // Encoders and rotation also keep the flags Task 6 E already sent.
     ctl.reportDevice(DEVICE_ARM, goodReport());
     ctl.updateFeedback(g_now, false, g_now, true);
     h = ctl.health();
@@ -546,8 +546,8 @@ static void nonsense_from_a_device_puts_that_device_in_fault() {
     ctl.updateFeedback(g_now, true, g_now, false);
     h = ctl.health();
     CHECK_EQ(h.device[DEVICE_ENCODER], HEALTH_HEALTHY);
-    CHECK_EQ(h.device[DEVICE_STEERING], HEALTH_FAULT);
-    CHECK(h.warnings & FAULT_STEERING_FAULT);
+    CHECK_EQ(h.device[DEVICE_ROTATION], HEALTH_FAULT);
+    CHECK(h.warnings & FAULT_ROTATION_FAULT);
     checkAgreesWithTelemetry(ctl);
 }
 

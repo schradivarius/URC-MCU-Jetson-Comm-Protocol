@@ -29,7 +29,7 @@ class RoverFixture(unittest.TestCase):
 
     def drive(self, seconds, send=True, **kw):
         kw.setdefault("drive_cmd", 400)
-        kw.setdefault("steer_cmd", 100)
+        kw.setdefault("rotate_cmd", 100)
         kw.setdefault("mode", rp.MODE_TELEOP)
         kw.setdefault("c2_lost", False)
         kw.setdefault("from_autonomy", kw["mode"] == rp.MODE_AUTONOMOUS)
@@ -47,12 +47,12 @@ class RoverFixture(unittest.TestCase):
         next_send = 0.0
         while time.monotonic() < deadline and self.mode() != mode:
             if time.monotonic() >= next_send:
-                self.jl.send_control(drive_cmd=0, steer_cmd=0, mode=mode,
+                self.jl.send_control(drive_cmd=0, rotate_cmd=0, mode=mode,
                                      c2_lost=c2_lost, from_autonomy=False)
                 next_send = time.monotonic() + 0.15
             self.jl.poll()
             time.sleep(0.02)
-        self.send_frames(0.06, drive_cmd=0, steer_cmd=0, mode=mode,
+        self.send_frames(0.06, drive_cmd=0, rotate_cmd=0, mode=mode,
                          c2_lost=c2_lost,
                          from_autonomy=mode == rp.MODE_AUTONOMOUS)
 
@@ -76,7 +76,7 @@ class RoverFixture(unittest.TestCase):
 
     def rogue(self, **kw):
         kw.setdefault("drive_cmd", 600)
-        kw.setdefault("steer_cmd", 0)
+        kw.setdefault("rotate_cmd", 0)
         kw.setdefault("c2_lost", False)
         self.send_frames(self.ROGUE_BURST_S, **kw)
 
@@ -121,29 +121,29 @@ class TestSnapshotAssembly(RoverFixture):
     def test_a_snapshot_carries_every_required_field(self):
         self.drive(0.6)
         s = self.snap()
-        for field in ("seq", "enc_left", "enc_right", "steer_fb", "current_ca",
+        for field in ("seq", "enc_left", "enc_right", "rotation_fb", "current_ca",
                       "voltage_cv", "mode", "fault_status", "cmd_age_ms",
                       "jetson_link", "c2_link", "controller_health",
                       "indicator_state",
-                      "drive_applied", "steer_applied", "ack_seq",
+                      "drive_applied", "rotate_applied", "ack_seq",
                       "cmd_status", "last_decode", "return_active",
-                      "cmd_source", "encoder_age_ms", "steer_age_ms",
-                      "feedback_flags", "encoder_stale", "steer_stale",
-                      "encoder_invalid", "steer_invalid"):
+                      "cmd_source", "encoder_age_ms", "rotation_age_ms",
+                      "feedback_flags", "encoder_stale", "rotation_stale",
+                      "encoder_invalid", "rotation_invalid"):
             self.assertIn(field, s, "telemetry is missing %r" % field)
 
     def test_the_feedback_ages_are_real_measurements(self):
         self.drive(0.6)
         s = self.snap()
-        for field in ("encoder_age_ms", "steer_age_ms"):
+        for field in ("encoder_age_ms", "rotation_age_ms"):
             self.assertNotEqual(s[field], rp.FEEDBACK_AGE_UNKNOWN,
                                 "%s never reported" % field)
             self.assertLess(s[field], rp.FEEDBACK_STALE_MS,
                             "%s is stale against a healthy plant" % field)
         self.assertFalse(s["encoder_stale"])
-        self.assertFalse(s["steer_stale"])
+        self.assertFalse(s["rotation_stale"])
         self.assertFalse(s["encoder_invalid"])
-        self.assertFalse(s["steer_invalid"])
+        self.assertFalse(s["rotation_invalid"])
         self.assertNotIn("STALE_FEEDBACK", self.faults())
 
     def test_the_active_command_source_is_read_back(self):
@@ -179,7 +179,7 @@ class TestSafetyStatus(RoverFixture):
         self.drive(0.4)
         self.assertEqual(self.snap()["safety_status"], rp.SAFETY_STATUS_FAULT,
                          "the Jetson came back, but nobody commanded SAFE yet")
-        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, steer_cmd=0)
+        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, rotate_cmd=0)
         self.assertEqual(self.snap()["safety_status"], rp.SAFETY_STATUS_SAFE)
 
     def test_stop_is_reported(self):
@@ -189,9 +189,9 @@ class TestSafetyStatus(RoverFixture):
         self.assertTrue(self.snap()["safety_flags"] & rp.SAFETY_FLAG_STOP)
 
     def test_c2_loss_in_autonomy_is_a_fault_while_the_rover_keeps_driving(self):
-        self.drive(0.6, mode=rp.MODE_AUTONOMOUS, drive_cmd=600, steer_cmd=0)
+        self.drive(0.6, mode=rp.MODE_AUTONOMOUS, drive_cmd=600, rotate_cmd=0)
         moving = self.snap()["enc_left"]
-        self.drive(0.5, mode=rp.MODE_AUTONOMOUS, drive_cmd=600, steer_cmd=0,
+        self.drive(0.5, mode=rp.MODE_AUTONOMOUS, drive_cmd=600, rotate_cmd=0,
                    c2_lost=True)
         s = self.snap()
         self.assertEqual(s["safety_status"], rp.SAFETY_STATUS_FAULT)
@@ -255,7 +255,7 @@ class TestEndToEnd(RoverFixture):
         self.assertIn("COMM_TIMEOUT", self.faults())
         self.assertEqual(s["enc_left"], frozen, "drove out of a latched fault")
 
-        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, steer_cmd=0)
+        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, rotate_cmd=0)
         self.assertEqual(self.snap()["mode"], rp.MODE_SAFE)
         self.assertEqual(self.faults(), [])
         self.drive(0.6)
@@ -264,10 +264,10 @@ class TestEndToEnd(RoverFixture):
     def test_stop_flag_is_honoured(self):
         self.drive(0.5)
         running = self.snap()["enc_left"]
-        self.drive(0.5, drive_cmd=1000, steer_cmd=500, stop=True)
+        self.drive(0.5, drive_cmd=1000, rotate_cmd=500, stop=True)
         halted = self.snap()["enc_left"]
         self.assertEqual(self.snap()["current_ca"], 0)
-        self.drive(0.4, drive_cmd=1000, steer_cmd=500, stop=True)
+        self.drive(0.4, drive_cmd=1000, rotate_cmd=500, stop=True)
         self.assertEqual(self.snap()["enc_left"], halted,
                          "moved while stop was asserted")
         self.assertLess(halted - running, 500, "coasted far too long")
@@ -275,12 +275,12 @@ class TestEndToEnd(RoverFixture):
         self.drive(0.4)
         self.assertEqual(self.snap()["enc_left"], halted,
                          "a motion command released the STOP latch")
-        self.drive(0.1, drive_cmd=0, steer_cmd=0)
+        self.drive(0.1, drive_cmd=0, rotate_cmd=0)
         self.drive(0.5)
         self.assertGreater(self.snap()["enc_left"], halted)
 
     def test_disabled_mode_never_moves(self):
-        self.drive(0.6, drive_cmd=1000, steer_cmd=1000, mode=rp.MODE_SAFE)
+        self.drive(0.6, drive_cmd=1000, rotate_cmd=1000, mode=rp.MODE_SAFE)
         self.assertEqual(self.snap()["enc_left"], 0)
         self.assertEqual(self.snap()["current_ca"], 0)
         self.assertEqual(self.snap()["mode"], rp.MODE_SAFE)
@@ -323,7 +323,7 @@ class TestNewCommandFields(RoverFixture):
                    indicator_request=rp.INDICATOR_ARRIVED)
         self.assertEqual(self.snap()["indicator_state"], rp.INDICATOR_ARRIVED)
 
-        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, steer_cmd=0,
+        self.drive(0.4, mode=rp.MODE_SAFE, drive_cmd=0, rotate_cmd=0,
                    indicator_request=rp.INDICATOR_AUTONOMOUS)
         self.assertEqual(self.snap()["indicator_state"], rp.INDICATOR_OFF)
 
@@ -331,7 +331,7 @@ class TestNewCommandFields(RoverFixture):
         for mode in (rp.MODE_TELEOP, rp.MODE_AUTONOMOUS, rp.MODE_SAFE):
             motion = mode in rp.MOTION_MODES
             self.drive(0.4, mode=mode, drive_cmd=400 if motion else 0,
-                       steer_cmd=100 if motion else 0)
+                       rotate_cmd=100 if motion else 0)
             self.assertEqual(self.snap()["mode"], mode)
 
 
@@ -435,7 +435,7 @@ class TestBusHygiene(RoverFixture):
 
 class TestCommandAuthority(RoverFixture):
     def test_an_autonomy_command_is_not_acted_on_while_teleoperated(self):
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_TELEOP)
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP)
         self.rogue(mode=rp.MODE_TELEOP, from_autonomy=True)
         s = self.snap()
         self.assertEqual(s["enc_left"], 0, "an unauthorised command drove the rover")
@@ -446,13 +446,13 @@ class TestCommandAuthority(RoverFixture):
         self.assertEqual(s["jetson_link"], rp.LINK_OK)
 
     def test_the_same_command_drives_once_the_mode_matches(self):
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_TELEOP)
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP)
         self.rogue(mode=rp.MODE_TELEOP, from_autonomy=True)
         refused = self.snap()["enc_left"]
         self.assertEqual(refused, 0)
         self.assertEqual(self.snap()["cmd_status"], rp.CMD_STATUS_WRONG_SOURCE)
 
-        self.drive(0.6, drive_cmd=600, steer_cmd=0, mode=rp.MODE_AUTONOMOUS,
+        self.drive(0.6, drive_cmd=600, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS,
                    from_autonomy=True)
         s = self.snap()
         self.assertGreater(s["enc_left"], 0, "the authorised command did not drive")
@@ -460,7 +460,7 @@ class TestCommandAuthority(RoverFixture):
         self.assertEqual(s["cmd_status"], rp.CMD_STATUS_APPLIED)
 
     def test_a_teleop_command_is_not_acted_on_while_autonomous(self):
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_AUTONOMOUS)
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS)
         self.rogue(mode=rp.MODE_AUTONOMOUS, from_autonomy=False)
         self.assertEqual(self.snap()["enc_left"], 0)
         self.assertEqual(self.snap()["cmd_status"], rp.CMD_STATUS_WRONG_SOURCE)
@@ -487,7 +487,7 @@ class TestCommandAuthority(RoverFixture):
         self.assertEqual(self.snap()["cmd_status"], rp.CMD_STATUS_STOPPED)
 
     def test_the_refusal_does_not_latch(self):
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_TELEOP)
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP)
         self.rogue(mode=rp.MODE_TELEOP, from_autonomy=True)
         self.assertIn("CMD_SOURCE", self.faults())
         self.drive(1.2, drive_cmd=600, mode=rp.MODE_TELEOP, from_autonomy=False)
@@ -496,7 +496,7 @@ class TestCommandAuthority(RoverFixture):
         self.assertGreater(self.snap()["enc_left"], 0)
 
     def test_an_unauthorised_arrival_claim_does_not_light_the_indicator(self):
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_AUTONOMOUS)
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS)
         self.rogue(drive_cmd=0, mode=rp.MODE_AUTONOMOUS, from_autonomy=False,
                    indicator_request=rp.INDICATOR_ARRIVED)
         self.assertEqual(self.snap()["indicator_state"], rp.INDICATOR_AUTONOMOUS)
@@ -506,8 +506,8 @@ class TestCommandAuthority(RoverFixture):
 
     def test_only_wrong_source_frames_time_out_and_say_why(self):
         # A3: wrong-sender commands don't keep the rover alive.
-        self.drive(0.3, drive_cmd=0, steer_cmd=0, mode=rp.MODE_TELEOP)
-        self.send_frames(0.7, drive_cmd=600, steer_cmd=0, mode=rp.MODE_TELEOP,
+        self.drive(0.3, drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP)
+        self.send_frames(0.7, drive_cmd=600, rotate_cmd=0, mode=rp.MODE_TELEOP,
                          c2_lost=False, from_autonomy=True)
         s = self.snap()
         self.assertEqual(s["mode"], rp.MODE_FAULT)
@@ -541,11 +541,11 @@ class TestAcknowledgement(RoverFixture):
         self.assertEqual(self.snap()["last_decode"], rp.DECODE_BAD_CRC)
 
     def test_the_echo_tracks_what_the_drive_stage_was_handed(self):
-        for drive_cmd, steer_cmd in ((0, 0), (250, -100), (1000, 0), (-700, 400)):
-            self.drive(0.4, drive_cmd=drive_cmd, steer_cmd=steer_cmd)
+        for drive_cmd, rotate_cmd in ((0, 0), (250, -100), (1000, 0), (-700, 400)):
+            self.drive(0.4, drive_cmd=drive_cmd, rotate_cmd=rotate_cmd)
             s = self.snap()
             self.assertEqual(s["drive_applied"], drive_cmd)
-            self.assertEqual(s["steer_applied"], steer_cmd)
+            self.assertEqual(s["rotate_applied"], rotate_cmd)
 
     def test_a_return_request_is_acknowledged_without_stopping_the_rover(self):
         self.drive(0.5, drive_cmd=500, mode=rp.MODE_AUTONOMOUS,
@@ -558,11 +558,11 @@ class TestAcknowledgement(RoverFixture):
         self.assertEqual(s["indicator_state"], rp.INDICATOR_AUTONOMOUS)
 
     def test_controller_health_is_no_longer_a_constant(self):
-        self.drive(0.6, drive_cmd=400, steer_cmd=0)
+        self.drive(0.6, drive_cmd=400, rotate_cmd=0)
         self.assertEqual(self.snap()["controller_health"], rp.CTRL_HEALTH_OK)
 
     def test_a_saturating_mix_is_reported_as_degraded(self):
-        self.drive(0.6, drive_cmd=800, steer_cmd=400, mode=rp.MODE_AUTONOMOUS)
+        self.drive(0.6, drive_cmd=800, rotate_cmd=400, mode=rp.MODE_AUTONOMOUS)
         self.assertEqual(self.snap()["controller_health"],
                          rp.CTRL_HEALTH_DEGRADED)
         self.assertGreater(self.snap()["enc_left"], 0)
@@ -570,28 +570,34 @@ class TestAcknowledgement(RoverFixture):
 
 
 class TestDriveStage(RoverFixture):
-    def test_steering_splits_the_two_encoders(self):
-        self.drive(0.6, drive_cmd=400, steer_cmd=0)
+    def test_rotation_splits_the_two_encoders(self):
+        self.drive(0.6, drive_cmd=400, rotate_cmd=0)
         s = self.snap()
         self.assertEqual(s["enc_left"], s["enc_right"],
-                         "the sides differ with no steering commanded")
+                         "the sides differ with no rotation commanded")
 
-        self.drive(0.6, drive_cmd=400, steer_cmd=300)
+        self.drive(0.6, drive_cmd=400, rotate_cmd=300)
         s = self.snap()
         self.assertGreater(s["enc_left"], s["enc_right"],
                            "a right turn did not out-run the left side")
 
-    def test_the_steering_actuator_follows_the_command(self):
-        self.drive(0.8, drive_cmd=0, steer_cmd=500)
-        self.assertAlmostEqual(self.snap()["steer_fb"], 500, delta=25)
-        self.drive(0.8, drive_cmd=0, steer_cmd=-500)
-        self.assertAlmostEqual(self.snap()["steer_fb"], -500, delta=25)
+    def test_the_rotation_feedback_follows_the_command(self):
+        self.drive(0.8, drive_cmd=0, rotate_cmd=500)
+        self.assertAlmostEqual(self.snap()["rotation_fb"], 500, delta=25)
+        self.drive(0.8, drive_cmd=0, rotate_cmd=-500)
+        self.assertAlmostEqual(self.snap()["rotation_fb"], -500, delta=25)
+
+    def test_a_turn_in_place_runs_the_sides_opposite(self):
+        self.drive(0.8, drive_cmd=0, rotate_cmd=400)
+        s = self.snap()
+        self.assertGreater(s["enc_left"], 0, "the left side did not run forward")
+        self.assertLess(s["enc_right"], 0, "the right side did not run backward")
 
     def test_nothing_is_energized_under_a_stop(self):
-        self.drive(0.5, drive_cmd=1000, steer_cmd=1000, stop=True)
+        self.drive(0.5, drive_cmd=1000, rotate_cmd=1000, stop=True)
         s = self.snap()
         self.assertEqual(s["drive_applied"], 0)
-        self.assertEqual(s["steer_applied"], 0)
+        self.assertEqual(s["rotate_applied"], 0)
         self.assertEqual(s["current_ca"], 0)
 
 

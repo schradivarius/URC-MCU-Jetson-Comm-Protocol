@@ -5,12 +5,12 @@ namespace {
 struct FaultName { uint8_t fault; const char* name; };
 
 const FaultName FAULT_NAMES[] = {
-    {FB_FAULT_NONE,               "none"},
-    {FB_FAULT_ENCODER_FROZEN,     "encoder-frozen"},
-    {FB_FAULT_STEER_FROZEN,       "steer-frozen"},
-    {FB_FAULT_ENCODER_IMPOSSIBLE, "encoder-impossible"},
-    {FB_FAULT_STEER_IMPOSSIBLE,   "steer-impossible"},
-    {FB_FAULT_DELAYED,            "delayed"},
+    {FB_FAULT_NONE,                "none"},
+    {FB_FAULT_ENCODER_FROZEN,      "encoder-frozen"},
+    {FB_FAULT_ROTATION_FROZEN,     "rotation-frozen"},
+    {FB_FAULT_ENCODER_IMPOSSIBLE,  "encoder-impossible"},
+    {FB_FAULT_ROTATION_IMPOSSIBLE, "rotation-impossible"},
+    {FB_FAULT_DELAYED,             "delayed"},
 };
 
 bool sameName(const char* a, const char* b) {
@@ -43,11 +43,11 @@ FeedbackFaultInjector::FeedbackFaultInjector()
     frozen_encoder_.rpm = 0;
     frozen_encoder_.last_update_ms = 0;
     frozen_encoder_.valid = false;
-    frozen_steer_.commanded = 0;
-    frozen_steer_.measured = 0;
-    frozen_steer_.error = 0;
-    frozen_steer_.last_update_ms = 0;
-    frozen_steer_.valid = false;
+    frozen_rotation_.commanded = 0;
+    frozen_rotation_.measured = 0;
+    frozen_rotation_.error = 0;
+    frozen_rotation_.last_update_ms = 0;
+    frozen_rotation_.valid = false;
 }
 
 void FeedbackFaultInjector::arm(uint8_t fault) {
@@ -57,7 +57,7 @@ void FeedbackFaultInjector::arm(uint8_t fault) {
 }
 
 void FeedbackFaultInjector::record(const EncoderFeedback& e,
-                                   const SteerFeedback& s, uint32_t now_ms) {
+                                   const RotationFeedback& r, uint32_t now_ms) {
     if (count_ > 0) {
         const uint8_t last =
             static_cast<uint8_t>((next_ + FB_FAULT_HISTORY - 1) % FB_FAULT_HISTORY);
@@ -65,7 +65,7 @@ void FeedbackFaultInjector::record(const EncoderFeedback& e,
     }
     history_[next_].taken_ms = now_ms;
     history_[next_].encoder  = e;
-    history_[next_].steer    = s;
+    history_[next_].rotation = r;
     next_ = static_cast<uint8_t>((next_ + 1) % FB_FAULT_HISTORY);
     if (count_ < FB_FAULT_HISTORY) count_++;
 }
@@ -83,9 +83,9 @@ FeedbackFaultInjector::due(uint32_t now_ms) const {
     return oldest;
 }
 
-void FeedbackFaultInjector::apply(EncoderFeedback& encoder, SteerFeedback& steer,
+void FeedbackFaultInjector::apply(EncoderFeedback& encoder, RotationFeedback& rotation,
                                   uint32_t now_ms) {
-    record(encoder, steer, now_ms);
+    record(encoder, rotation, now_ms);
 
     switch (fault_) {
         case FB_FAULT_NONE:
@@ -99,28 +99,29 @@ void FeedbackFaultInjector::apply(EncoderFeedback& encoder, SteerFeedback& steer
             encoder = frozen_encoder_;
             return;
 
-        case FB_FAULT_STEER_FROZEN:
+        case FB_FAULT_ROTATION_FROZEN:
             if (!have_frozen_) {
-                frozen_steer_ = steer;
+                frozen_rotation_ = rotation;
                 have_frozen_ = true;
             }
-            steer = frozen_steer_;
+            rotation = frozen_rotation_;
             return;
 
         case FB_FAULT_ENCODER_IMPOSSIBLE:
             encoder.rpm = static_cast<int16_t>(ENCODER_MAX_RPM * 10);
             return;
 
-        case FB_FAULT_STEER_IMPOSSIBLE:
-            steer.measured = static_cast<int16_t>(CMD_MAX * 2);
-            steer.error = static_cast<int16_t>(steer.commanded - steer.measured);
+        case FB_FAULT_ROTATION_IMPOSSIBLE:
+            rotation.measured = static_cast<int16_t>(CMD_MAX * 2);
+            rotation.error =
+                static_cast<int16_t>(rotation.commanded - rotation.measured);
             return;
 
         case FB_FAULT_DELAYED: {
             const Sample* s = due(now_ms);
             if (s != nullptr) {
-                encoder = s->encoder;
-                steer   = s->steer;
+                encoder  = s->encoder;
+                rotation = s->rotation;
             }
             return;
         }

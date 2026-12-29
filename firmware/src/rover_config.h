@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 namespace rover {
-static const uint8_t PROTOCOL_VERSION = 11;
+static const uint8_t PROTOCOL_VERSION = 12;
 
 static const uint32_t SERIAL_BAUD_HZ = 115200;
 
@@ -86,7 +86,7 @@ static const uint8_t C2_AUTONOMY_FAULT_POLICY = C2_FAULT_HOLD_UNTIL_SAFE;
 // So there is one time limit per device. STALE and DISCONNECTED differ in
 // what stopped, not in how long it has been.
 // The Jetson uses the command watchdog (DEFAULT_WATCHDOG_TIMEOUT_MS), and
-// encoders and steering use FEEDBACK_STALE_MS; both already existed.
+// encoders and rotation use FEEDBACK_STALE_MS; both already existed.
 // The numbers below are PROVISIONAL: sensible starting points, not measured.
 static const uint32_t GNSS_STALE_MS    = 2000;  // GPS updates only 1-10 times a second
 static const uint32_t POWER_STALE_MS   = 500;

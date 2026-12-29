@@ -6,7 +6,7 @@ groupf_bench.py -- interactive command sender for Group F scope verification.
 
 Keeps sending CONTROL at 20 Hz with whatever you last chose. Commands:
     drive 500   TELEOP drive +500 -> pin 2 ~1750 us
-    steer 300   change steer only (pin 4)
+    rotate 300   change rotate only (pin 4)
     stop        keep sending with STOP flag -> 1500 us (type safe to release it)
     pause       stop sending (timeout / Jetson loss)
     safe        send SAFE, clears a latched FAULT
@@ -39,8 +39,8 @@ def describe(state):
         return "PAUSED (nothing sent)"
     if state["mode"] == rp.MODE_SAFE:
         return "SAFE"
-    return "TELEOP drive=%+d steer=%+d%s" % (
-        state["drive"], state["steer"], " STOP" if state["stop"] else "")
+    return "TELEOP drive=%+d rotate=%+d%s" % (
+        state["drive"], state["rotate"], " STOP" if state["stop"] else "")
 
 
 def main():
@@ -59,7 +59,7 @@ def main():
 
     link = open_link(args)
     jl = JetsonLink(link)
-    state = {"sending": True, "mode": rp.MODE_SAFE, "drive": 0, "steer": 0, "stop": False}
+    state = {"sending": True, "mode": rp.MODE_SAFE, "drive": 0, "rotate": 0, "stop": False}
     cmds = queue.Queue()
     threading.Thread(target=stdin_reader, args=(cmds,), daemon=True).start()
 
@@ -80,16 +80,16 @@ def main():
                     if word == "drive":
                         state.update(sending=True, mode=rp.MODE_TELEOP,
                                      drive=int(parts[1]), stop=False)
-                    elif word == "steer":
+                    elif word == "rotate":
                         state.update(sending=True, mode=rp.MODE_TELEOP,
-                                     steer=int(parts[1]), stop=False)
+                                     rotate=int(parts[1]), stop=False)
                     elif word == "stop":
                         state.update(sending=True, stop=True)
                     elif word == "pause":
                         state.update(sending=False)
                     elif word == "safe":
                         state.update(sending=True, mode=rp.MODE_SAFE,
-                                     drive=0, steer=0, stop=False)
+                                     drive=0, rotate=0, stop=False)
                     elif word == "status":
                         print(jl.format_status(0.0))
                         continue
@@ -108,7 +108,7 @@ def main():
             now = time.monotonic()
             if now >= t_next:
                 if state["sending"]:
-                    jl.send_control(state["drive"], state["steer"], state["mode"],
+                    jl.send_control(state["drive"], state["rotate"], state["mode"],
                                     c2_lost=False, stop=state["stop"],
                                     indicator_request=(rp.INDICATOR_TELEOP
                                                        if state["mode"] == rp.MODE_TELEOP
@@ -123,7 +123,7 @@ def main():
                 faults = ",".join(rp.fault_names(s["fault_status"])) or "none"
                 print("%.3f  rover reports mode=%s applied=(%+d,%+d) faults=%s"
                       % (time.monotonic(), rp.MODE_NAMES.get(s["mode"], "?"),
-                         s["drive_applied"], s["steer_applied"], faults))
+                         s["drive_applied"], s["rotate_applied"], faults))
             time.sleep(0.005)
     except KeyboardInterrupt:
         pass

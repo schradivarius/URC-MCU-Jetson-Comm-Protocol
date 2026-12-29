@@ -5,14 +5,16 @@
 
 #include "rover_protocol.h"
 
+// Drive output stage: one forward command and one rotation command mixed into
+// the two sides of a skid-steer drivetrain, then converted to pulse widths.
+
 namespace rover {
 struct DriveOutputs {
     int16_t  left_effort;
     int16_t  right_effort;
-    int16_t  steer_effort;
+    int16_t  rotate_effort;
     uint16_t left_pwm_us;
     uint16_t right_pwm_us;
-    uint16_t steer_pwm_us;
     bool     energized;
 };
 
@@ -20,7 +22,7 @@ class DriveModule {
 public:
     DriveModule();
 
-    const DriveOutputs& update(int16_t drive, int16_t steer, bool energized);
+    const DriveOutputs& update(int16_t drive, int16_t rotate, bool energized);
 
     const DriveOutputs& outputs() const { return out_; }
 
@@ -42,6 +44,14 @@ private:
 };
 
 uint16_t effortToPwmUs(int16_t effort);
+
+inline int16_t rotationFromWheels(int16_t left, int16_t right) {
+    return static_cast<int16_t>((static_cast<int32_t>(left) - right) / 2);
+}
+
+inline int16_t driveFromWheels(int16_t left, int16_t right) {
+    return static_cast<int16_t>((static_cast<int32_t>(left) + right) / 2);
+}
 }
 
 #endif

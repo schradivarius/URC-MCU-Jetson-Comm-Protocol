@@ -4,7 +4,7 @@
 // NEW (Task 7 part 5): one shared picture of how healthy the rover is.
 //
 // In plain words:
-//   * Every device and link (Jetson, base station, motors, steering, encoders,
+//   * Every device and link (Jetson, base station, motors, rotation, encoders,
 //     GPS, power, Arm, Science) gets ONE health state, picked from the same
 //     short list for all of them. Anything wrong with one particular device
 //     shows up here, in that device's state (Systems' answer: this is the
@@ -54,7 +54,7 @@ enum : uint8_t {
     DEVICE_JETSON   = 0,  // the onboard computer, over USB serial
     DEVICE_C2       = 1,  // the base-station radio link (the Jetson tells us about it)
     DEVICE_DRIVE    = 2,  // the motor output stage
-    DEVICE_STEERING = 3,  // steering position feedback
+    DEVICE_ROTATION = 3,  // rotation feedback from the wheel pair
     DEVICE_ENCODER  = 4,  // wheel encoders
     DEVICE_GNSS     = 5,  // GPS receiver
     DEVICE_POWER    = 6,  // battery / power monitor
@@ -67,7 +67,7 @@ const char* deviceName(uint8_t device);
 
 // What a device's driver tells us each time it checks on the device.
 // GNSS, power, Arm and Science report through RoverController::reportDevice().
-// Encoders and steering report through RoverController::updateFeedback()
+// Encoders and rotation report through RoverController::updateFeedback()
 // today; a real driver for them can use reportDevice() too.
 struct DeviceReport {
     uint32_t last_update_ms;  // when NEW, valid data last arrived
@@ -85,7 +85,7 @@ struct DeviceLimits {
     bool     fitted;    // is it on the rover today? If so, never hearing from it is a problem.
 };
 
-// The settings for the devices that report data: Jetson, steering, encoder,
+// The settings for the devices that report data: Jetson, rotation, encoder,
 // GNSS, power, Arm and Science. The base-station link and the drive stage
 // tell us their state directly, so they get all zeros.
 DeviceLimits deviceLimits(uint8_t device);
@@ -115,7 +115,7 @@ bool healthMeansMissing(uint8_t state, bool fitted);
 //
 // When a device is missing or in FAULT, the rover is at this level:
 //   Jetson, base station, drive stage   FAULT     (same as Task 6 E already did)
-//   steering, encoders                  DEGRADED  (same as Task 6 E already did)
+//   rotation, encoders                  DEGRADED  (same as Task 6 E already did)
 //   GNSS, Arm, Science                  DEGRADED  (PROVISIONAL)
 //   power                               FAULT     (PROVISIONAL)
 // "Do not stop the rover for every minor issue": losing the Arm or Science

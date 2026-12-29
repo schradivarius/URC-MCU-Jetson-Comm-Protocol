@@ -45,7 +45,7 @@ public:
     void     setC2AutonomyFaultPolicy(uint8_t policy) { c2_fault_policy_ = policy; }
 
     void updateFeedback(uint32_t encoder_update_ms, bool encoder_sane,
-                        uint32_t steer_update_ms,  bool steer_sane);
+                        uint32_t rotation_update_ms, bool rotation_sane);
 
     // NEW (Task 7 part 5): the rover health snapshot (see rover_health.h).
     // Give it the same fault bits as buildPower(), so everything agrees.
@@ -57,7 +57,7 @@ public:
     uint16_t deviceAgeMs(uint8_t device) const;
 
     // NEW: a device driver checks in. Used for GNSS, power, Arm and Science.
-    // Encoders and steering use updateFeedback() today. Reports for the
+    // Encoders and rotation use updateFeedback() today. Reports for the
     // Jetson, C2 and the drive stage are ignored: the controller tracks those.
     void reportDevice(uint8_t device, const DeviceReport& report);
 
@@ -66,13 +66,13 @@ public:
     void updateJetsonPort(bool open) { jetson_port_open_ = open; }
 
     uint16_t encoderAgeMs() const;
-    uint16_t steerAgeMs() const;
+    uint16_t rotationAgeMs() const;
 
     bool encoderStale() const;
-    bool steerStale() const;
+    bool rotationStale() const;
 
     bool encoderInvalid() const;
-    bool steerInvalid() const;
+    bool rotationInvalid() const;
 
     uint16_t cmdAgeMs() const;
     bool watchdogTripped() const;
@@ -86,7 +86,7 @@ public:
 
     bool effectiveStop() const;
 
-    void commandedOutputs(int16_t& drive, int16_t& steer) const;
+    void commandedOutputs(int16_t& drive, int16_t& rotate) const;
 
     bool commandAuthorized() const;
 
@@ -102,14 +102,14 @@ public:
 
     uint8_t telemetrySeq() const { return telemetry_seq_; }
 
-    TelemetryDriveL buildDriveL(int32_t enc_left, int16_t steer_fb) const;
+    TelemetryDriveL buildDriveL(int32_t enc_left, int16_t rotation_fb) const;
     TelemetryDriveR buildDriveR(int32_t enc_right) const;
     TelemetryPower  buildPower(int16_t current_ca, int16_t voltage_cv,
                                uint16_t sensor_faults = 0,
                                uint16_t extra_faults = 0) const;
     TelemetryState  buildState(uint8_t controller_health = CTRL_HEALTH_NOT_REPORTED) const;
 
-    TelemetryCmdEcho buildCmdEcho(int16_t drive_applied, int16_t steer_applied) const;
+    TelemetryCmdEcho buildCmdEcho(int16_t drive_applied, int16_t rotate_applied) const;
 
     TelemetryFeedback buildFeedback() const;
 
@@ -139,19 +139,19 @@ public:
     DecodeResult lastDecodeResult() const { return last_decode_; }
 
     int16_t getCommandedDrive() const;
-    int16_t getCommandedSteer() const;
+    int16_t getCommandedRotation() const;
 
     int16_t getMeasuredDrive() const { return measured_drive_; }
-    int16_t getMeasuredSteer() const { return measured_steering_; }
+    int16_t getMeasuredRotation() const { return measured_rotation_; }
 
-    void updateMeasured(int16_t drive, int16_t steer);
+    void updateMeasured(int16_t drive, int16_t rotate);
 
 private:
     // The only command the motors follow. Only the arbiter may change it;
     // teleop and autonomy never write it directly.
     struct ActiveCommand {
         int16_t drive;
-        int16_t steer;
+        int16_t rotate;
         uint8_t mode;
         bool    from_autonomy;
         bool    valid;
@@ -227,11 +227,11 @@ private:
     uint32_t   frames_lost_estimate_;
 
     int16_t    measured_drive_;
-    int16_t    measured_steering_;
+    int16_t    measured_rotation_;
 
     // NEW (Task 7 part 5): the latest report from each device that reports
-    // in (encoders and steering included). This replaces the separate
-    // encoder/steering fields, so every device's freshness is tracked the
+    // in (encoders and rotation included). This replaces the separate
+    // encoder/rotation fields, so every device's freshness is tracked the
     // same way, in one place. The Jetson, C2 and drive entries stay unused:
     // their state comes from the controller's own fields.
     bool         device_reported_[DEVICE_COUNT];

@@ -22,7 +22,7 @@ const char* deviceName(uint8_t device) {
         case DEVICE_JETSON:   return "JETSON";
         case DEVICE_C2:       return "C2";
         case DEVICE_DRIVE:    return "DRIVE";
-        case DEVICE_STEERING: return "STEERING";
+        case DEVICE_ROTATION: return "ROTATION";
         case DEVICE_ENCODER:  return "ENCODER";
         case DEVICE_GNSS:     return "GNSS";
         case DEVICE_POWER:    return "POWER";
@@ -45,7 +45,7 @@ DeviceLimits deviceLimits(uint8_t device) {
     //                        time limit                   fitted?
     switch (device) {
         case DEVICE_JETSON:   return {DEFAULT_WATCHDOG_TIMEOUT_MS, true};
-        case DEVICE_STEERING: return {FEEDBACK_STALE_MS,           true};
+        case DEVICE_ROTATION: return {FEEDBACK_STALE_MS,           true};
         case DEVICE_ENCODER:  return {FEEDBACK_STALE_MS,           true};
         case DEVICE_GNSS:     return {GNSS_STALE_MS,               GNSS_FITTED};
         case DEVICE_POWER:    return {POWER_STALE_MS,              POWER_FITTED};
@@ -82,7 +82,7 @@ bool healthMeansMissing(uint8_t state, bool fitted) {
 
 uint8_t deviceProblemLevel(uint8_t device) {
     switch (device) {
-        case DEVICE_STEERING:
+        case DEVICE_ROTATION:
         case DEVICE_ENCODER:
         case DEVICE_GNSS:
         case DEVICE_ARM:

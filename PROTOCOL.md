@@ -1,4 +1,4 @@
-# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.11)
+# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.12)
 
 **Scope:** Onboard computer (Jetson Orin Nano, candidate) ↔ embedded controller
 (**Teensy 4.1**, NXP i.MX RT1062, C++ / Teensyduino), over **USB serial (UART)**.
@@ -178,6 +178,42 @@
 > times out. No frame layout changed.
 > `PROTOCOL_VERSION` is 11.
 >
+> **v0.12 — rotation replaces steering.** The rover turns the way a tank
+> does. Each side of the drivetrain runs at its own speed, and the rover turns
+> because the two differ; drive them opposite and it spins in place. There is no
+> steering actuator, and up to v0.11 this protocol described one anyway — a
+> steering command, and a steering *position* fed back from a simulated
+> actuator. That described a vehicle this rover is not.
+>
+> **No byte moves, no frame is added and no field changes width.** What changes
+> is what one field in each direction is called, what it means, and where the
+> feedback comes from:
+>
+> | v0.11 | v0.12 | What changed beyond the name |
+> |---|---|---|
+> | `steer_cmd` (`CONTROL` 2–3) | `rotate_cmd` | How fast to turn, not which way the wheels point |
+> | `steer_fb` (`TELEM_DRIVE_L` 4–5) | `rotation_fb` | Measured from the wheel pair, not from a steering sensor (§3.2) |
+> | `steer_applied` (`TELEM_CMD_ECHO` 2–3) | `rotate_applied` | — |
+> | `steer_age_ms` (`TELEM_FEEDBACK` 2–3) | `rotation_age_ms` | — |
+> | `STEER_STALE`, `STEER_INVALID` | `ROTATION_STALE`, `ROTATION_INVALID` | — |
+> | `FAULT_STEERING_FAULT` (`0x1000`) | `FAULT_ROTATION_FAULT` | A rotation the wheel pair could not have produced |
+>
+> Three consequences worth knowing before reading on:
+>
+> * **The command is a turn rate, not an angle.** ±1000 is still full scale,
+>   positive is still a right turn, and the range check is unchanged — but
+>   `rotate_cmd = 1000` with `drive_cmd = 0` now means "spin clockwise as fast as
+>   you can", which is a thing this rover can do and a steering angle never was.
+> * **The feedback is measured rather than simulated.** `rotation_fb` is the
+>   drive mix run backwards over the two measured wheel speeds (§3.2, §5.4), so
+>   it is a real measurement on real hardware instead of a sensor the rover does
+>   not have. The same inversion gives the forward speed.
+> * **One fewer output channel.** The drive stage emits two pulse widths, one
+>   per side. v0.11's third channel for a steering actuator is gone, and so is
+>   the "do not wire both" hazard that came with it (§5.4).
+>
+> `PROTOCOL_VERSION` is 12.
+>
 > Full field tables with types, units, ranges, meanings and update rates are in
 > section 3.
 
@@ -294,7 +330,7 @@ Nothing in either direction is "to be added later".
 | sequence number | `CONTROL` byte 6 | uint8 |
 | operating mode | `CONTROL` byte 4 | uint8 enum |
 | desired drive command | `CONTROL` bytes 0–1 | int16 |
-| desired steering command | `CONTROL` bytes 2–3 | int16 |
+| desired rotation command | `CONTROL` bytes 2–3 | int16 |
 | stop command | `flags` bit 0 | bool |
 | autonomy-abort flag | `flags` bit 1 | bool |
 | return-request flag | `flags` bit 2 | bool |
@@ -309,7 +345,7 @@ a shared cycle (§2.2, §3.2–3.8):
 |---|---|---|
 | sequence number | byte 6 of all seven frames | uint8 |
 | encoder values | `TELEM_DRIVE_L` / `_R` bytes 0–3 | int32 ×2 |
-| steering feedback | `TELEM_DRIVE_L` bytes 4–5 | int16 |
+| rotation feedback | `TELEM_DRIVE_L` bytes 4–5 | int16 |
 | current status | `TELEM_POWER` bytes 0–1 | int16 |
 | voltage status | `TELEM_POWER` bytes 2–3 | int16 |
 | current operating mode | `TELEM_STATE` byte 0 | uint8 enum |
@@ -320,12 +356,12 @@ a shared cycle (§2.2, §3.2–3.8):
 | low-level controller health | `TELEM_STATE` byte 3 | uint8 enum |
 | status-indicator state | `TELEM_STATE` byte 4 | uint8 enum |
 | accepted drive command (Task 4) | `TELEM_CMD_ECHO` bytes 0–1 | int16 |
-| accepted steering command (Task 4) | `TELEM_CMD_ECHO` bytes 2–3 | int16 |
+| accepted rotation command (Task 4) | `TELEM_CMD_ECHO` bytes 2–3 | int16 |
 | acknowledged sequence number (Task 4) | `TELEM_CMD_ECHO` byte 4 | uint8 |
 | command verdict (Task 4) | `TELEM_CMD_ECHO` byte 5, bits 0–2 | uint8 enum |
 | active command source (Task 5) | `TELEM_FEEDBACK` byte 4 | uint8 enum |
 | encoder feedback age (Task 5) | `TELEM_FEEDBACK` bytes 0–1 | uint16 |
-| steering feedback age (Task 5) | `TELEM_FEEDBACK` bytes 2–3 | uint16 |
+| rotation feedback age (Task 5) | `TELEM_FEEDBACK` bytes 2–3 | uint16 |
 | stale / invalid feedback (Task 5) | `TELEM_FEEDBACK` byte 5 | uint8 bitfield |
 | overall safety status (Task 6 E) | `TELEM_SAFETY` byte 0 | uint8 enum |
 | STOP and E-stop state (Task 6 E) | `TELEM_SAFETY` byte 1 | uint8 bitfield |
@@ -335,8 +371,8 @@ a shared cycle (§2.2, §3.2–3.8):
 Task 4's feedback loop asks for six fields by name. Five were already here —
 current mode, controller health, command age and fault state, plus the
 sequence number that ties a cycle together. The two that were not are the
-**accepted drive and steering commands**, and their absence was the real gap:
-encoders and steering feedback say what the rover *did*, which an autonomy
+**accepted drive and rotation commands**, and their absence was the real gap:
+encoders and rotation feedback say what the rover *did*, which an autonomy
 stack cannot use to tell "my command got through" from "the rover happens to
 be moving". `TELEM_CMD_ECHO` answers the second question.
 
@@ -357,7 +393,7 @@ would only add a staleness question nobody needs to ask.
 | Byte | Field | Type | Units | Valid range | Meaning |
 |---|---|---|---|---|---|
 | 0–1 | `drive_cmd` | int16 | 0.1 % of full drive effort | −1000 … +1000 | Desired drive. Positive is forward. A value outside the range **rejects the whole frame** — see 3.1.4. |
-| 2–3 | `steer_cmd` | int16 | 0.1 % of full steering range | −1000 … +1000 | Desired steering. Positive is right. Range-checked exactly like `drive_cmd`. |
+| 2–3 | `rotate_cmd` | int16 | 0.1 % of full turn rate | −1000 … +1000 | How fast to turn, and which way. Positive is right: the left side of the drivetrain runs faster than the right. With `drive_cmd = 0` the sides run opposite and the rover turns in place (§5.4). Range-checked exactly like `drive_cmd`. |
 | 4 | `mode` | uint8 | enum | **0, 1, 2 only** | **Requested** mode: `0=SAFE, 1=TELEOP, 2=AUTONOMOUS`. Since v0.7 the controller may refuse it (§3.1.7). Any other value, including `3=FAULT`, **rejects the frame** — see 3.1.1. |
 | 5 | `flags` | uint8 | bitfield | see below | Six fields packed, no spare bits; see 3.1.2. |
 | 6 | `seq` | uint8 | frames | 0–255 wraps | See 2.2. |
@@ -416,12 +452,12 @@ controller on the bus *before* a host may send it.
 
 | Bits | Field | Type | Range | Meaning |
 |---|---|---|---|---|
-| 0 | `stop` | bool | 0/1 | Stop now, regardless of `mode` or producer. Takes effect on the cycle it arrives — no coast frame. **Latches since v0.11**: it holds until an accepted neutral frame (`drive_cmd = steer_cmd = 0`, `stop = 0`) **from the operator** re-arms it, so the next motion command cannot undo it and the autonomy stack cannot release it (§5.8). Separate from `mode`, so it is asserted **and released** without a mode round trip. |
+| 0 | `stop` | bool | 0/1 | Stop now, regardless of `mode` or producer. Takes effect on the cycle it arrives — no coast frame. **Latches since v0.11**: it holds until an accepted neutral frame (`drive_cmd = rotate_cmd = 0`, `stop = 0`) **from the operator** re-arms it, so the next motion command cannot undo it and the autonomy stack cannot release it (§5.8). Separate from `mode`, so it is asserted **and released** without a mode round trip. |
 | 1 | `autonomy_abort` | bool | 0/1 | Abandon the current autonomous task. **Forces a stop while `mode == AUTONOMOUS`**, and since v0.11 latches exactly like `stop` (§5.8); in `TELEOP` the operator is already driving, so it has no autonomous task to abort and does not stop. ⚠️ *This behaviour is a judgement call, not spelled out by the requirement — flagged for review.* |
 | 2 | `return_request` | bool | 0/1 | Begin the return-to-base behaviour. Carried, and since v0.6 **acknowledged** in `TELEM_CMD_ECHO` bit 6 while `mode == AUTONOMOUS`; the controller still takes no low-level action on it — see §3.1.6. |
 | 3–5 | `indicator_request` | uint8 | **0–4** | Requested status-indicator state. `0=OFF, 1=TELEOP, 2=AUTONOMOUS, 3=ARRIVED, 4=FAULT`. 5–7 are reachable on the wire and **reject the frame**. The controller honours this only where it agrees with its own mode — see §3.5. |
 | 6 | `c2_lost` | bool | 0/1 | `1` = the Jetson has lost the base-station (C2) link. The Jetson's report on a link the controller cannot see — see below. |
-| 7 | `from_autonomy` | bool | 0/1 | **v0.6.** `1` = the onboard autonomy stack produced this frame's `drive_cmd`/`steer_cmd`; `0` = the human operator did. Gates **motion and the arrival claim only** — see §3.1.5. Reserved before v0.6. |
+| 7 | `from_autonomy` | bool | 0/1 | **v0.6.** `1` = the onboard autonomy stack produced this frame's `drive_cmd`/`rotate_cmd`; `0` = the human operator did. Gates **motion and the arrival claim only** — see §3.1.5. Reserved before v0.6. |
 
 **The flags byte is now full.** The next field to be added goes in the `mode`
 byte, whose top five bits are unused (`MODE_MAX` is 2, and `MODE_FAULT` is 3) and which already
@@ -488,7 +524,7 @@ Two implementation details that exist to stop this field lying:
   `LINK_NOT_REPORTED` until a real frame arrives, so the boot default cannot
   masquerade as forwarded state.
 
-#### 3.1.4 `drive_cmd` / `steer_cmd` range validation
+#### 3.1.4 `drive_cmd` / `rotate_cmd` range validation
 
 Both fields are int16 on the wire, so they can carry −32768…+32767 while only
 −1000…+1000 means anything. A value outside that range is **not** "more than
@@ -601,7 +637,7 @@ sees no difference.
 That split is not a dodge. Driving back to a previously visited location is
 **route planning**, which Task 4 explicitly places on the autonomy side — so
 the behaviour belongs in the autonomy stack, which executes the return by
-sending ordinary drive and steer commands. What only the controller can do is
+sending ordinary drive and rotation commands. What only the controller can do is
 confirm the request arrived, and that is what it now does. The open question in
 §9 — whether `return_request` should move the rover and whether
 `autonomy_abort` should stop it — is unchanged and still Calb's call.
@@ -670,7 +706,7 @@ single cell in the table, and it is listed in §9 until Systems confirms it.
   nothing to move:
 
   ```
-  mode=AUTONOMOUS, from_autonomy=0, stop=0, drive_cmd=0, steer_cmd=0
+  mode=AUTONOMOUS, from_autonomy=0, stop=0, drive_cmd=0, rotate_cmd=0
   ```
 
   The arbiter accepts this as a hand-over, not as the operator trying to drive
@@ -703,7 +739,17 @@ the reference for how a v0.7 Jetson drives the rover (§7).
 | Byte | Field | Type | Units | Valid range | Meaning |
 |---|---|---|---|---|---|
 | 0–3 | `enc_left` | int32 | encoder ticks | full int32, **wraps** | Left-side cumulative count. **Relative only** — difference consecutive readings and handle rollover. |
-| 4–5 | `steer_fb` | int16 | 0.1 % of full steering range | −1000 … +1000 | Measured steering position, same scale as `steer_cmd`. |
+| 4–5 | `rotation_fb` | int16 | 0.1 % of full turn rate | −1000 … +1000 | Measured rotation, same scale and sign as `rotate_cmd`. |
+
+**`rotation_fb` is not a sensor reading, and there is nothing to read.** A rover
+that turns by rotation has no steering sensor. The value is the drive mix
+(§5.4) inverted over the two **measured** wheel speeds, `(left − right) / 2`,
+which on this drivetrain is what the rover's rotation *is*.
+`firmware/src/rover_rotation.*` does that one sum and timestamps it, so
+`TELEM_FEEDBACK` can age it and flag it like any other channel (§3.7). The
+other half of the same inversion, `(left + right) / 2`, is the forward speed the
+controller keeps as its measured drive. Both follow the wheels, so the lag in
+them is the drivetrain's own and not a model's.
 
 ### 3.3 `TELEM_DRIVE_R` — `0x201`, DLC 8, 20 Hz
 
@@ -741,13 +787,13 @@ left. Bits `0x0001`–`0x0040` keep their v0.3 values.
 | `0x0008` | `ENCODER_FAULT` | Encoder reading invalid or stalled. **Produced since v0.8** — defined in v0.3 and set by nothing until then (§3.7) |
 | `0x0010` | `UNDERVOLTAGE` | Supply voltage below threshold |
 | `0x0020` | `FIRMWARE_FAULT` | This boot followed a watchdog reset (5.2) |
-| `0x0040` | `PROTOCOL_ERROR` | A frame on our id was uninterpretable: wrong DLC, undefined mode, bad flags, bad indicator, or `drive_cmd`/`steer_cmd` out of range |
+| `0x0040` | `PROTOCOL_ERROR` | A frame on our id was uninterpretable: wrong DLC, undefined mode, bad flags, bad indicator, or `drive_cmd`/`rotate_cmd` out of range |
 | `0x0080` | `C2_LINK_LOST` | The last `CONTROL` frame reported the base-station link lost (`c2_lost = 1`). Raised in every mode; stops the rover only in `TELEOP` (§3.1.3). Cleared once the value goes stale (§3.5) **unless** it is the latched cause of a `FAULT`, see below |
 | `0x0100` | `SEQ_GAP` | CONTROL frames were lost, duplicated or reordered |
 | `0x0200` | `CRC_ERROR` | Application-layer CRC mismatch on our id |
 | `0x0400` | `CMD_SOURCE` | A command arrived from the producer that does not own the current mode: an autonomy frame in `TELEOP`, or an operator frame in `AUTONOMOUS`. Since v0.11 the frame is **rejected** (§3.1.5, §5.8). Held for `REJECT_REPORT_HOLD_MS` after the last such frame, so an intermittent sender is visible at 20 Hz and the bit outlives the `COMM_TIMEOUT` it can cause. Cleared by an accepted `SAFE` request |
 | `0x0800` | `STALE_FEEDBACK` | **v0.8.** A feedback channel has not been refreshed within `FEEDBACK_STALE_MS`, so the controller will not vouch for the value it is still reporting. Which channel is in `TELEM_FEEDBACK.flags` (§3.7). Self-clearing. **Reported only** — the safe-state response is Task 6 |
-| `0x1000` | `STEERING_FAULT` | **v0.8.** Steering feedback outside `CMD_MIN … CMD_MAX`, i.e. a value the actuator could not produce. Self-clearing. Reported only |
+| `0x1000` | `ROTATION_FAULT` | **v0.8**, renamed from `STEERING_FAULT` in v0.12. Rotation feedback outside `CMD_MIN … CMD_MAX`, i.e. a turn rate the wheel pair could not have produced. Self-clearing. Reported only |
 | `0x2000` | `MODE_CONFLICT` | **v0.11.** A readable frame conflicted with the mode state machine: it asked for a mode change the controller refused (`MODE_REFUSED`), or for motion in a mode that does not permit it (`SAFE` + drive, `MODE_CONFLICT`). The frame is rejected (§5.8). Held and cleared like `CMD_SOURCE` |
 | `0x4000` | `JETSON_LINK_LOST` | No readable `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.7). Self-clearing |
 | `0x8000` | *reserved* | |
@@ -1024,7 +1070,7 @@ being acted on.
 | Byte | Field | Type | Units | Valid range | Meaning |
 |---|---|---|---|---|---|
 | 0–1 | `drive_applied` | int16 | 0.1 % of full drive effort | −1000 … +1000 | The drive handed to the drive stage this cycle. **0** under any stop or authority refusal. |
-| 2–3 | `steer_applied` | int16 | 0.1 % of full steering range | −1000 … +1000 | The steering handed to the drive stage this cycle. |
+| 2–3 | `rotate_applied` | int16 | 0.1 % of full turn rate | −1000 … +1000 | The rotation handed to the drive stage this cycle. |
 | 4 | `ack_seq` | uint8 | frames | 0–255 wraps | The `seq` of the `CONTROL` frame those values came from. **Meaningless while `cmd_status` reads `NO_COMMAND`** — no frame has arrived to acknowledge, and 0 is an ordinary sequence number. |
 | 5 | `status` | uint8 | bitfield | see below | Verdict, last decode result, return flag. |
 | 6 | `seq` | uint8 | frames | 0–255 wraps | The telemetry cycle's own sequence number. See 2.2. |
@@ -1048,7 +1094,7 @@ first match wins (`RoverController::commandStatus()`):
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | `APPLIED` | the echoed drive and steer are what the drive stage was handed. Right after a hand-over that is 0 and 0, until the new owner sends a command |
+| 0 | `APPLIED` | the echoed drive and rotation are what the drive stage was handed. Right after a hand-over that is 0 and 0, until the new owner sends a command |
 | 1 | `STOPPED` | a stop condition zeroed them: the command watchdog, the `stop` flag, a mode that does not permit motion (`SAFE` or `FAULT`), an autonomy abort, or C2 loss in `TELEOP`. *Which* one is in `fault_status` and `TELEM_STATE.mode` |
 | 2 | `WRONG_SOURCE` | the last readable frame came from a producer that does not own the current mode, and was rejected (§3.1.5). Since v0.11 the echoed drive is the **previous accepted command**, which carries on until it is replaced or times out (§5.8) |
 | 3 | `NO_COMMAND` | no valid `CONTROL` frame has ever arrived |
@@ -1079,7 +1125,7 @@ same number today, because the drive stage applies no rate limiting (§9). If a
 slew limiter is ever added, this field must keep reporting what was *accepted*:
 the question it answers is whether the command survived validation, mode and
 authority, and a ramp would blur that with how fast the drivetrain can respond.
-The ramp would belong in `TELEM_DRIVE_L`'s feedback, beside `steer_fb`.
+The ramp would belong in `TELEM_DRIVE_L`'s feedback, beside `rotation_fb`.
 
 ### 3.7 `TELEM_FEEDBACK` — `0x205`, DLC 8, 20 Hz *(v0.8)*
 
@@ -1090,7 +1136,7 @@ rover was **told**; this says how much to trust what it is **reporting back**.
 | Byte | Field | Type | Units | Valid range | Meaning |
 |---|---|---|---|---|---|
 | 0–1 | `encoder_age_ms` | uint16 | ms | 0 … 65534, `0xFFFF` reserved | Time since the encoder channel last changed. `0xFFFF` = it has never reported. |
-| 2–3 | `steer_age_ms` | uint16 | ms | 0 … 65534, `0xFFFF` reserved | Same, for the steering channel. |
+| 2–3 | `rotation_age_ms` | uint16 | ms | 0 … 65534, `0xFFFF` reserved | Same, for the rotation channel. |
 | 4 | `cmd_source` | uint8 | enum | 0–2 | Which producer owns the command being acted on. |
 | 5 | `flags` | uint8 | bitfield | bits 0–3, bits 4–7 **0** | Stale and invalid, per channel. |
 | 6 | `seq` | uint8 | frames | 0–255 wraps | The telemetry cycle's own sequence number. See 2.2. |
@@ -1125,9 +1171,9 @@ it is the ambiguity this document exists to prevent.
 | Bit | Name | Meaning |
 |---|---|---|
 | 0 | `ENCODER_STALE` | the encoder channel is older than `FEEDBACK_STALE_MS`, or has never reported |
-| 1 | `STEER_STALE` | the same, for steering |
+| 1 | `ROTATION_STALE` | the same, for the rotation channel |
 | 2 | `ENCODER_INVALID` | the encoder is reporting a value the hardware could not produce |
-| 3 | `STEER_INVALID` | the same, for steering |
+| 3 | `ROTATION_INVALID` | the same, for the rotation channel |
 | 4–7 | *reserved* | **0** |
 
 **Stale and invalid are separate bits on purpose.** They fail differently and
@@ -1153,7 +1199,7 @@ inequalities (`test_feedback_staleness_sits_between_the_two_timeouts`).
 Task 5 asks only that these conditions be detected, flagged and reported, and
 places the safe-state response in Task 6. So the three bits reach
 `fault_status` as `FAULT_STALE_FEEDBACK` (`0x0800`), `FAULT_ENCODER_FAULT`
-(`0x0008`) and `FAULT_STEERING_FAULT` (`0x1000`), and `effectiveStop()` is
+(`0x0008`) and `FAULT_ROTATION_FAULT` (`0x1000`), and `effectiveStop()` is
 untouched. `stale_feedback_does_not_stop_the_rover` in
 `tests/cpp/test_controller.cpp` fails the moment someone moves that line early
 by accident; when Task 6 moves it on purpose, that test is the one to change.
@@ -1168,9 +1214,9 @@ broken sensor's would be — including the value echoed in `TELEM_DRIVE_L`.
 | `rover_sim --inject` | The Task 5 condition |
 |---|---|
 | `encoder-frozen` | Encoder feedback stops updating |
-| `steer-frozen` | Steering feedback stops updating |
+| `rotation-frozen` | Rotation feedback stops updating |
 | `encoder-impossible` | An encoder value the hardware cannot produce |
-| `steer-impossible` | A steering position the actuator cannot reach |
+| `rotation-impossible` | A turn rate the wheel pair could not have produced |
 | `delayed` | Real readings, `FB_FAULT_DELAY_MS` (250 ms) late |
 
 `tests/cpp/test_feedback_faults.cpp` drives the controller through each of them
@@ -1255,12 +1301,12 @@ has power, which is the case Group C's sense line covers (§5.5).
 |---|---|
 | current operating mode | `TELEM_STATE.mode` |
 | active command source | `TELEM_FEEDBACK.cmd_source` |
-| commanded drive / steering | `TELEM_CMD_ECHO.drive_applied` / `steer_applied` |
+| commanded drive / rotation | `TELEM_CMD_ECHO.drive_applied` / `rotate_applied` |
 | measured drive / encoder feedback | `TELEM_DRIVE_L.enc_left`, `TELEM_DRIVE_R.enc_right` |
-| measured steering | `TELEM_DRIVE_L.steer_fb` |
+| measured rotation | `TELEM_DRIVE_L.rotation_fb` |
 | command age | `TELEM_DRIVE_R.cmd_age_ms` |
 | Jetson heartbeat age / status | **`TELEM_SAFETY.jetson_age_ms`** / `TELEM_STATE.jetson_link` |
-| encoder age / steering age | `TELEM_FEEDBACK.encoder_age_ms` / `steer_age_ms` |
+| encoder age / rotation age | `TELEM_FEEDBACK.encoder_age_ms` / `rotation_age_ms` |
 | STOP state | **`TELEM_SAFETY.flags` bit 0** |
 | E-stop state | `TELEM_STATE.mode` = `ESTOP` and **`TELEM_SAFETY.flags` bits 1–2**; every frame stops when power is cut |
 | warning / fault flags | `TELEM_POWER.fault_status` |
@@ -1314,7 +1360,7 @@ implemented as another.
 
 A frame failing **any** validation — DLC, CRC, undefined `mode`, the reserved
 flag bit set, an out-of-range `indicator_request`, or a `drive_cmd` or
-`steer_cmd` outside ±1000 — is discarded and **does
+`rotate_cmd` outside ±1000 — is discarded and **does
 not refresh the command watchdog**. Otherwise a node
 on a mismatched protocol version could keep the rover alive while sending
 commands it never understood. The matching fault bit is raised so the
@@ -1333,7 +1379,7 @@ function,
 it through the same "mode does not permit motion" trigger, by way of `FAULT`;
 see below.) There is exactly one place in the codebase
 where "should this rover be moving?" is answered. `commandedOutputs()` then
-zeroes drive and steer *before* they reach the motor layer, so a future edit to
+zeroes drive and rotation *before* they reach the motor layer, so a future edit to
 `setMotorOutputs()` cannot accidentally act on a stale command.
 
 The first and fourth are deliberately different. A silent Jetson stops the rover
@@ -1457,7 +1503,7 @@ arrives, and the first frame must be both valid and authorised before
 verified on hardware, which no host test can do. The bench procedure:
 
 1. Drive pins disconnected from the drive stage, a scope or logic analyser on
-   `PIN_DRIVE_L`/`R`/`STEER`. Confirm 1500 µs neutral on all three.
+   `PIN_DRIVE_L`/`R`. Confirm 1500 µs neutral on both.
 2. Grant `TELEOP` and command motion; confirm the pulse widths move off
    neutral and telemetry reports `TELEOP`.
 3. Press reset while motion is commanded. Confirm the pulses return to 1500 µs
@@ -1507,7 +1553,7 @@ implementation. It is a real regression test, not decoration.
 `firmware/src/rover_drive.*` is the last layer before a pin, and it is
 deliberately **dumb about policy**. It knows nothing about modes, watchdogs,
 faults, stop flags or who sent a command: every one of those decisions has
-already been made by `RoverController`, which hands it a drive, a steer, and
+already been made by `RoverController`, which hands it a drive, a rotation, and
 one boolean saying whether the drives may be energized at all. Two layers
 deciding when to stop is how a rover ends up with two answers.
 
@@ -1517,21 +1563,28 @@ What it does do:
    before anything else is considered, so no ordering mistake and no later edit
    can let a stale command through a stop. The caller has already zeroed the
    commands; this is the second, independent reason.
-2. **Mixes.** `left = drive + steer`, `right = drive - steer`, scaled down
+2. **Mixes.** `left = drive + rotate`, `right = drive - rotate`, scaled down
    **proportionally** if that saturates. Clamping each channel instead would
    change the *ratio* between them, which is the turn: a rover asked for a hard
    turn at full throttle would straighten out exactly when it was working
    hardest. Scaling gives up speed and keeps the turn, which is the right thing
-   to lose.
+   to lose. This mix is the whole of the rover's steering. `drive = 0` with a
+   non-zero `rotate` runs the sides opposite and turns the rover in place, and
+   `rotate = ±1000` is that spin at full scale.
 3. **Converts to servo/ESC pulse widths** — 1500 µs neutral, ±500 µs full
    scale — which is the one output language nearly all small-rover drive
-   hardware understands. Three channels are emitted: `left`/`right` for a
-   skid-steer drivetrain and `steer` for a steering actuator. Which gets wired
-   is a hardware decision, so the module emits both rather than guessing. **Do
-   not wire both**, or the differential mix and the steering actuator each
-   apply the same turn.
+   hardware understands. **Two** channels are emitted, `left` and `right`, one
+   per side of the drivetrain. Up to v0.11 there was a third for a steering
+   actuator, and a warning not to wire it alongside the differential mix; a
+   rover that turns by rotation has no second way to steer, so the channel and
+   the hazard are both gone.
 4. **Reports its own health**, which is what finally gives
    `TELEM_STATE.controller_health` a real value (§3.5).
+5. **Reports the rotation it actually mixed.** `rotate_effort` is
+   `(left - right) / 2` taken *after* any scaling, so under saturation it is
+   the turn the wheels were asked for rather than the one the Jetson requested.
+   That is the value `rover_rotation.*` measures against (§3.2), which keeps a
+   saturated mix from reading as a lagging drivetrain.
 
 Like `rover_protocol.*` and `rover_controller.*` it is pure C++ with no
 Arduino dependency, so `tests/cpp/test_drive.cpp` exercises it natively and
@@ -1548,7 +1601,7 @@ and `RoverController::health()` fills it in. Safety, telemetry and diagnostics
 read the same picture, so they cannot disagree. It has three parts.
 
 **1. One health state per device**, from the same list for all of them. The
-devices are the Jetson, the base-station link (C2), the drive stage, steering,
+devices are the Jetson, the base-station link (C2), the drive stage, rotation,
 encoders, GNSS, power, Arm and Science.
 
 | State | Meaning |
@@ -1583,7 +1636,7 @@ How each device fits the rule:
 | Jetson | `WATCHDOG_TIMEOUT_MS` | Frames still arriving but none usable (all damaged, say): `STALE`. No frames at all, or its USB port closed: `DISCONNECTED`. Recently lost or damaged frames: `DEGRADED`. The USB port closing is kept apart from `COMM_TIMEOUT` (Task 7 part 4) |
 | Base station (C2) | — | We only hear about it through the Jetson. The Jetson says it is lost: `DISCONNECTED`. The Jetson itself went quiet, so our news is old: `STALE` |
 | Drive stage | — | Reports its own `OK` / `DEGRADED` / `FAULT` every loop |
-| Encoders, steering | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
+| Encoders, rotation | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
 | GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet. They show `NOT_INITIALIZED` and change nothing until a driver reports for them (`*_FITTED` in `rover_config.h`) |
 
 **2. How serious each device's problem is.** When a device is `STALE`,
@@ -1593,7 +1646,7 @@ status is at least:
 | Device | Level |
 |---|---|
 | Jetson, base station, drive stage | `FAULT` (as Task 6 E already did) |
-| Steering, encoders | `DEGRADED` (as Task 6 E already did) |
+| Rotation, encoders | `DEGRADED` (as Task 6 E already did) |
 | GNSS, Arm, Science | `DEGRADED` (provisional) |
 | Power | `FAULT` (provisional) |
 
@@ -1629,7 +1682,7 @@ second.
 
 | Stage | After | Firmware does |
 |---|---|---|
-| Command timeout | `COMMAND_TIMEOUT_MS` (300 ms) | Drive and steer forced to 0 (steering centred), `COMM_TIMEOUT` raised, a moving rover latches `FAULT`. `jetson_link` = `DEGRADED` if no readable frame arrived either |
+| Command timeout | `COMMAND_TIMEOUT_MS` (300 ms) | Drive and rotation forced to 0, `COMM_TIMEOUT` raised, a moving rover latches `FAULT`. `jetson_link` = `DEGRADED` if no readable frame arrived either |
 | Jetson loss | `JETSON_LINK_TIMEOUT_MS` (500 ms) | `JETSON_LINK_LOST` raised, `jetson_link` = `LOST`, `c2_link` = `NOT_REPORTED` |
 
 When frames return, the old command is not reused: a latched `FAULT` refuses
@@ -1675,7 +1728,7 @@ verdict (`VERDICT_*` in `rover_protocol.h`, `RoverController::lastVerdict()`):
 | Gate | Question | Checks | Fails as |
 |---|---|---|---|
 | 1 Integrity | Is it the frame that was sent? | length, CRC-8 (after SLIP framing) | `REJECT_CORRUPT` |
-| 2 Well formed | Is it a command this protocol can mean? | mode 0–2, indicator 0–4, drive/steer within ±1000 | `REJECT_MALFORMED` |
+| 2 Well formed | Is it a command this protocol can mean? | mode 0–2, indicator 0–4, drive/rotate within ±1000 | `REJECT_MALFORMED` |
 | 3 Authority | Is this producer allowed to ask for it? | mode transition (§3.1.7), producer owns the mode (§3.1.5), motion permitted in the mode | `REJECT_MODE_REFUSED`, `REJECT_WRONG_SOURCE`, `REJECT_MODE_CONFLICT` |
 | 4 Safety | Should the rover move at all right now? | STOP latch, E-stop, command watchdog, `FAULT`, mode | applied every loop by `effectiveStop()`, not per frame |
 
@@ -1709,7 +1762,7 @@ gate-1/2 reason.
 **The STOP latch (A4, A5).**
 
 - Set by `VERDICT_STOP`, and at boot.
-- Released only by an `ACCEPTED` neutral frame (`drive_cmd = steer_cmd = 0`,
+- Released only by an `ACCEPTED` neutral frame (`drive_cmd = rotate_cmd = 0`,
   `stop = 0`) **from the operator** (`from_autonomy = 0`, Systems decision). A
   motion command never releases it, so neither the next autonomy frame nor an
   operator letting go of STOP with the stick still pushed can restart the
@@ -1819,26 +1872,26 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 
 | Constant | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 11 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
+| `PROTOCOL_VERSION` | 12 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
 | `SERIAL_BAUD_HZ` | 115200 | Host and firmware must match; ignored by native USB |
 | `CAN_ID_*` | `0x100`, `0x200`–`0x204` | §2.1 |
 | `FRAME_DLC`, `FRAME_PAYLOAD` | 8, 6 | Plus `FRAME_SEQ_OFFSET` 6 and `FRAME_CRC_OFFSET` 7 |
 | `MODE_*`, `MODE_MAX` | 0, 1, 2, 3, 4 | `MODE_MAX` is 2, the highest commandable mode. `MODE_FAULT` (3) and `MODE_ESTOP` (4) are reported but never commanded (§3.1.1) |
 | `ESTOP_DEBOUNCE_MS` | 15 | How long the E-stop sense line must hold a value before it is believed (§5.5) |
-| `CMD_MIN`, `CMD_MAX` | −1000, 1000 | Valid `drive_cmd`/`steer_cmd` range (§3.1.4) |
+| `CMD_MIN`, `CMD_MAX` | −1000, 1000 | Valid `drive_cmd`/`rotate_cmd` range (§3.1.4) |
 | `OVER_CURRENT_CA` | 4000 | 40.00 A, placeholder (C++ only) |
 | `UNDERVOLTAGE_CV` | 2000 | 20.00 V, placeholder (C++ only) |
 | `PWM_NEUTRAL_US` | 1500 | Servo/ESC neutral pulse width (§5.4) |
 | `PWM_SPAN_US` | 500 | Full scale either side of neutral, so `CMD_MIN..CMD_MAX` maps onto 1000–2000 µs |
 | `INVALID_COMMAND_POLICY` | `INVALID_CMD_RIDE_OUT` | **Decided by Systems** (Task 6 A6): what an intact-but-invalid frame does to a moving rover. §5.8 (C++ only) |
 | `C2_AUTONOMY_FAULT_POLICY` | `C2_FAULT_HOLD_UNTIL_SAFE` | **v0.10, pending Systems.** Whether the safety status stays `FAULT` after a base-station link lost in `AUTONOMOUS` comes back (§3.8). Reporting only (C++ only) |
-| `GNSS_STALE_MS`, `POWER_STALE_MS`, `ARM_STALE_MS`, `SCIENCE_STALE_MS` | 2000, 500, 500, 500 | **Provisional.** How long the device may go without new data. After that it is `STALE` if it still answers, or `DISCONNECTED` if nothing is heard (§5.6). The Jetson uses `WATCHDOG_TIMEOUT_MS`, and encoders and steering use `FEEDBACK_STALE_MS`. Reporting only (C++ only) |
+| `GNSS_STALE_MS`, `POWER_STALE_MS`, `ARM_STALE_MS`, `SCIENCE_STALE_MS` | 2000, 500, 500, 500 | **Provisional.** How long the device may go without new data. After that it is `STALE` if it still answers, or `DISCONNECTED` if nothing is heard (§5.6). The Jetson uses `WATCHDOG_TIMEOUT_MS`, and encoders and rotation use `FEEDBACK_STALE_MS`. Reporting only (C++ only) |
 | `GNSS_FITTED`, `POWER_FITTED`, `ARM_FITTED`, `SCIENCE_FITTED` | `false` | Whether the rover has that device yet. If it does and the device never reports, that counts as a problem (§5.6, C++ only) |
 
 ## 7. Demonstration and tests — no hardware required
 
 ```
-make test      # 214 C++ tests + 113 host tests
+make test      # 379 C++ tests + 150 host tests
 make demo      # the Task 3 message-exchange demonstration
 make autonomy  # the Task 4 mock-autonomy mission
 ```
@@ -1855,7 +1908,7 @@ PASS 2. autonomy cannot put itself in charge  PASS 11. TELEOP refuses an autonom
 PASS 3. operator grants AUTONOMOUS            PASS 12. operator grants AUTONOMOUS again
 PASS 4. autonomy takes over                   PASS 13. AUTONOMOUS accepts the same command
 PASS 5. command forward movement              PASS 14. AUTONOMOUS refuses a teleop command
-PASS 6. change steering                       PASS 15. an arrival claim needs authority too
+PASS 6. turn while driving                    PASS 15. an arrival claim needs authority too
 PASS 7. stop                                  PASS 16. stop overrides an authorised command
 PASS 8. report TARGET_REACHED                 PASS 17. abort overrides an authorised command
 PASS 9. request autonomous return             PASS 18. teleop drives again afterwards
@@ -1968,8 +2021,9 @@ Verified to fail on an injected endianness change.
 - **Device health states are not sent to the Jetson yet** (§5.6). That is
   Task 7 part 6: nine 4-bit states fit in one frame's 6 data bytes. The time
   limits and levels for GNSS, power, Arm and Science are provisional.
-- **`drive_cmd`/`steer_cmd` scaling** is unitless ±1000; expect real units once
-  motors and steering geometry are chosen.
+- **`drive_cmd`/`rotate_cmd` scaling** is unitless ±1000; expect real units
+  once the motors are chosen — m/s for drive, and deg/s for rotation, which
+  also needs the drivetrain's track width.
 - **Two encoders and one aggregate current reading.** A 6-wheel rover needs
   six, and one current figure cannot identify *which* wheel is stalling. Both
   change the payload when they grow — likely into per-corner frames, which CAN
@@ -1986,8 +2040,8 @@ Verified to fail on an injected endianness change.
   rate here would mean inventing a tuning constant with nothing behind it. If
   one is ever added, it goes below the echo, not above it.
 - **The drive pins are placeholders and the PWM mode is unverified.**
-  `PIN_DRIVE_L/R` and `PIN_STEER` in `rover_firmware.cpp` are not wired to
-  anything and need checking against the Teensy 4.1 PWM-capable pin list.
+  `PIN_DRIVE_L/R` in `rover_firmware.cpp` are not wired to anything and need
+  checking against the Teensy 4.1 PWM-capable pin list.
   `analogWrite()` produces a continuous PWM waveform, which suits a brushed
   H-bridge or a PWM-input ESC; a hobby servo or a PPM-input ESC wants a 1–2 ms
   pulse in a 20 ms frame instead. **Establish which the drive hardware expects
@@ -2034,7 +2088,7 @@ Verified to fail on an injected endianness change.
      task. **v0.6 narrowed this but did not close it** (§3.1.6): the request is
      now acknowledged in `TELEM_CMD_ECHO`, so the Jetson can prove it arrived,
      and the autonomy stack can execute the return with ordinary drive and
-     steer commands. What is still undecided is whether the *controller* should
+     rotation commands. What is still undecided is whether the *controller* should
      do anything with it, and that remains this open question rather than a
      firmware decision.
   2. **`autonomy_abort` forcing a stop makes it close to a duplicate of
@@ -2117,7 +2171,8 @@ Verified to fail on an injected endianness change.
 | `firmware/rover_firmware.cpp` | Teensy 4.1 | Hardware wiring only |
 | `firmware/src/rover_protocol.*` | **Both** | Message definitions, CRC, codec |
 | `firmware/src/rover_controller.*` | **Both** | Command/safety state machine |
-| `firmware/src/rover_drive.*` | **Both** | Drive/steering output stage (§5.4) |
+| `firmware/src/rover_drive.*` | **Both** | Drive mix and pulse-width output stage (§5.4) |
+| `firmware/src/rover_rotation.*` | **Both** | Measured rotation, from the wheel pair (§3.2) |
 | `host/rover_protocol.py` | Jetson | Python codec (pinned to the C++ one) |
 | `host/protocol_root.py` | Jetson | Resolves which checkout `firmware/src` and `tools/` come from — the one place that decides |
 | `firmware/src/rover_serial.*` | **Both** | SLIP framing for the serial link (§2.3) |
@@ -2129,7 +2184,7 @@ Verified to fail on an injected endianness change.
 | `host/autonomy_sim.py` | Jetson | Mock autonomy stack: the Task 4 mission (§7) |
 | `tools/rover_sim.cpp` | dev machine | Simulator: real controller, fake plant |
 | `tools/golden_vectors.cpp` | dev machine | Emits vectors for cross-language pinning |
-| `tests/cpp/`, `tests/host/` | dev machine | 366 tests total |
+| `tests/cpp/`, `tests/host/` | dev machine | 529 tests total |
 
 ### 10.1 Flashing the Teensy 4.1
 
