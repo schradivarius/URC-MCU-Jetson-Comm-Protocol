@@ -16,7 +16,8 @@ HEADER_PATH = protocol_root.firmware_src("rover_config.h")
 SHARED = {
     "PROTOCOL_VERSION":      "PROTOCOL_VERSION",
     "SERIAL_BAUD_HZ":        "SERIAL_BAUD_HZ",
-    "WATCHDOG_TIMEOUT_MS":   "DEFAULT_WATCHDOG_TIMEOUT_MS",
+    "COMMAND_TIMEOUT_MS":    "COMMAND_TIMEOUT_MS",
+    "JETSON_LINK_TIMEOUT_MS": "JETSON_LINK_TIMEOUT_MS",
     "TELEMETRY_PERIOD_MS":   "DEFAULT_TELEMETRY_PERIOD_MS",
     "LINK_DEGRADED_HOLD_MS": "LINK_DEGRADED_HOLD_MS",
     "CAN_ID_CONTROL":        "CAN_ID_CONTROL",
@@ -26,6 +27,7 @@ SHARED = {
     "CAN_ID_TELEM_STATE":    "CAN_ID_TELEM_STATE",
     "CAN_ID_TELEM_CMD_ECHO": "CAN_ID_TELEM_CMD_ECHO",
     "CAN_ID_TELEM_FEEDBACK": "CAN_ID_TELEM_FEEDBACK",
+    "CAN_ID_TELEM_SAFETY":   "CAN_ID_TELEM_SAFETY",
     "FEEDBACK_STALE_MS":     "FEEDBACK_STALE_MS",
     "MODE_SAFE":             "MODE_SAFE",
     "MODE_TELEOP":           "MODE_TELEOP",
@@ -41,7 +43,14 @@ SHARED = {
 FRAME_GEOMETRY = ("FRAME_DLC", "FRAME_PAYLOAD", "FRAME_SEQ_OFFSET",
                   "FRAME_CRC_OFFSET")
 
-FIRMWARE_ONLY = ("HW_WATCHDOG_MS", "OVER_CURRENT_CA", "UNDERVOLTAGE_CV")
+FIRMWARE_ONLY = ("HW_WATCHDOG_MS", "OVER_CURRENT_CA", "UNDERVOLTAGE_CV",
+                 "REJECT_REPORT_HOLD_MS", "INVALID_CMD_RIDE_OUT",
+                 "INVALID_CMD_STOP",
+                 "C2_FAULT_HOLD_UNTIL_SAFE", "C2_FAULT_CLEAR_WITH_LINK",
+                 # NEW (Task 7 part 5): the health snapshot's time limits. None
+                 # of them go on the wire, so the Jetson does not need a copy.
+                 "GNSS_STALE_MS", "POWER_STALE_MS", "ARM_STALE_MS",
+                 "SCIENCE_STALE_MS")
 
 
 def cpp_constants():
@@ -80,7 +89,8 @@ class TestConfigSync(unittest.TestCase):
     def test_payload_layouts_fit_the_frame(self):
         import struct
         for name in ("CONTROL_FMT", "DRIVE_L_FMT", "DRIVE_R_FMT",
-                     "POWER_FMT", "STATE_FMT", "ECHO_FMT"):
+                     "POWER_FMT", "STATE_FMT", "ECHO_FMT", "FEEDBACK_FMT",
+                     "SAFETY_FMT"):
             self.assertEqual(struct.calcsize(getattr(rp, name)),
                              self.cpp["FRAME_PAYLOAD"],
                              "%s is not FRAME_PAYLOAD bytes" % name)
@@ -111,6 +121,10 @@ class TestConfigSync(unittest.TestCase):
 
     def test_watchdog_tolerates_a_missed_control_frame(self):
         self.assertGreater(cfg.WATCHDOG_TIMEOUT_MS, 2 * 1000 // cfg.CONTROL_RATE_HZ)
+
+    def test_jetson_loss_comes_after_the_command_timeout(self):
+        self.assertGreater(cfg.JETSON_LINK_TIMEOUT_MS, cfg.COMMAND_TIMEOUT_MS)
+        self.assertEqual(cfg.WATCHDOG_TIMEOUT_MS, cfg.COMMAND_TIMEOUT_MS)
 
     def test_c2_timeout_is_longer_than_the_command_watchdog(self):
         self.assertGreater(cfg.C2_TIMEOUT_S * 1000, cfg.WATCHDOG_TIMEOUT_MS)

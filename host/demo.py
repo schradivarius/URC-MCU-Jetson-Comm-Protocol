@@ -18,10 +18,12 @@ def line(jl, t0):
     faults = ",".join(rp.fault_names(s["fault_status"])) or "none"
     age = s["cmd_age_ms"]
     age_txt = "never" if age == rp.CMD_AGE_UNKNOWN else "%dms" % age
+    # CHANGED (Task 6 E2): also shows the overall safety status.
     return ("  t=%5.2fs  seq=%3d  enc=%+8d  %+7.2fA %6.2fV  mode=%-10s "
-            "jet=%-8s c2=%-12s ind=%-10s age=%-7s faults=%s"
+            "status=%-8s jet=%-8s c2=%-12s ind=%-10s age=%-7s faults=%s"
             % (time.monotonic() - t0, s["seq"], s["enc_left"], s["current_a"],
                s["voltage_v"], rp.MODE_NAMES.get(s["mode"], "?"),
+               rp.SAFETY_STATUS_NAMES.get(s["safety_status"], "?"),
                rp.LINK_NAMES.get(s["jetson_link"], "?"),
                rp.LINK_NAMES.get(s["c2_link"], "?"),
                rp.INDICATOR_NAMES.get(s["indicator_state"], "?"),
@@ -56,6 +58,10 @@ def main():
     jl = JetsonLink(link)
     t0 = time.monotonic()
     try:
+        phase(jl, t0, 0.2, "A: operator takes TELEOP at neutral (releases the boot STOP)",
+              drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP, c2_lost=False,
+              indicator_request=rp.INDICATOR_TELEOP)
+
         phase(jl, t0, 1.0, "A: normal operation, CONTROL at 20Hz",
               drive_cmd=500, rotate_cmd=0, mode=rp.MODE_TELEOP, c2_lost=False,
               indicator_request=rp.INDICATOR_TELEOP)
@@ -78,20 +84,28 @@ def main():
               drive_cmd=1000, rotate_cmd=500, mode=rp.MODE_TELEOP, c2_lost=False,
               stop=True)
 
-        phase(jl, t0, 0.2, "D: operator grants AUTONOMOUS",
+        # CHANGED: the operator hands AUTONOMOUS over at neutral, without STOP.
+        # Only the operator can release STOP now, so autonomy couldn't.
+        phase(jl, t0, 0.2, "D: operator hands AUTONOMOUS over (neutral, no STOP)",
               drive_cmd=0, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS, c2_lost=False,
-              stop=True, from_autonomy=False)
-
-        phase(jl, t0, 0.5, "D: autonomy abort while AUTONOMOUS",
-              drive_cmd=800, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS, c2_lost=False,
-              autonomy_abort=True, indicator_request=rp.INDICATOR_AUTONOMOUS,
-              from_autonomy=True)
+              from_autonomy=False)
 
         phase(jl, t0, 0.5, "D2: C2 lost while AUTONOMOUS -- keeps driving, fault raised",
               drive_cmd=800, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS, c2_lost=True,
               indicator_request=rp.INDICATOR_AUTONOMOUS, from_autonomy=True)
 
-        phase(jl, t0, 0.3, "D3: operator takes back TELEOP",
+        # CHANGED: the abort now comes after D2. It latches, and only the
+        # operator can release it, so autonomy can't drive again afterwards.
+        phase(jl, t0, 0.5, "D: autonomy abort while AUTONOMOUS (latches)",
+              drive_cmd=800, rotate_cmd=0, mode=rp.MODE_AUTONOMOUS, c2_lost=False,
+              autonomy_abort=True, indicator_request=rp.INDICATOR_AUTONOMOUS,
+              from_autonomy=True)
+
+        phase(jl, t0, 0.2, "D3: operator takes back TELEOP at neutral (releases STOP)",
+              drive_cmd=0, rotate_cmd=0, mode=rp.MODE_TELEOP, c2_lost=False,
+              indicator_request=rp.INDICATOR_TELEOP)
+
+        phase(jl, t0, 0.3, "D3: operator drives",
               drive_cmd=800, rotate_cmd=0, mode=rp.MODE_TELEOP, c2_lost=False,
               indicator_request=rp.INDICATOR_TELEOP)
 
@@ -128,7 +142,7 @@ def main():
         assert jl.tele.complete_count > 10, "too few complete snapshots"
         assert jl.unknown_frames == 0, "unexpected CAN id seen"
         print()
-        print("PASS: snapshots reassembled from six frames throughout; the")
+        print("PASS: snapshots reassembled from seven frames throughout; the")
         print("watchdog, stop flag and autonomy abort each forced a stop; C2")
         print("loss stopped a teleoperated rover but not an autonomous one; the")
         print("application-layer CRC rejected a corrupted frame; and a")

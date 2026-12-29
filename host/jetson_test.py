@@ -9,7 +9,7 @@ jetson_test.py -- Jetson-side test harness for the rover serial link.
     python3 host/jetson_test.py --port /dev/ttyACM0
 
 Sends CONTROL at 20 Hz with an incrementing sequence number, and reassembles
-the six telemetry frames into coherent snapshots.
+the seven telemetry frames into coherent snapshots.
 
 Declares the LINK down if no telemetry has arrived within LINK_TIMEOUT_S --
 separate from, and no substitute for, the controller's own command-age
@@ -29,6 +29,10 @@ import rover_protocol as rp  # noqa: E402
 from rover_config import (  # noqa: E402
     SERIAL_BAUD_HZ, CONTROL_RATE_HZ, LINK_TIMEOUT_S,
 )
+
+
+# The rover boots with STOP latched; only a neutral operator command releases it.
+STOP_RELEASE_S = 0.5
 
 
 class TelemetryAssembler:
@@ -163,6 +167,8 @@ def run(link, duration_s, c2=None, verbose=True):
             elapsed = now - t_start
             drive = 300 if int(elapsed) % 4 < 2 else -300
             rotate = int(200 * ((elapsed % 2) - 1))
+            if elapsed < STOP_RELEASE_S:
+                drive = rotate = 0
             c2_lost = (True if c2 is None
                        else c2_link.poll_c2_lost(c2, c2_monitor, now))
             jl.send_control(drive, rotate, rp.MODE_TELEOP, c2_lost,

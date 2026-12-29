@@ -26,6 +26,7 @@ class InjectionFixture(unittest.TestCase):
         try:
             jl = JetsonLink(link)
             self._pump(jl, 0.2, drive_cmd=0, rotate_cmd=0, stop=True)
+            self._pump(jl, 0.06, drive_cmd=0, rotate_cmd=0)
             self._pump(jl, run_s, drive_cmd=DRIVE, rotate_cmd=ROTATE)
             snap = jl.snapshot
             self.assertIsNotNone(snap, "never received a complete snapshot")
@@ -49,6 +50,13 @@ class InjectionFixture(unittest.TestCase):
             time.sleep(0.02)
         jl.poll()
 
+    # NEW (Task 6 E1): the overall safety status the Jetson reads.
+    def assertStatus(self, snap, expected, why):
+        self.assertEqual(snap["safety_status"], expected,
+                         "%s: status %s, expected %s"
+                         % (why, rp.SAFETY_STATUS_NAMES.get(snap["safety_status"]),
+                            rp.SAFETY_STATUS_NAMES[expected]))
+
     def assertStillDriving(self, snap, why):
         self.assertEqual(snap["mode"], rp.MODE_TELEOP, why)
         self.assertNotEqual(snap["drive_applied"], 0, why)
@@ -67,6 +75,7 @@ class TestHealthyBaseline(InjectionFixture):
         self.assertLess(snap["encoder_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertLess(snap["rotation_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertStillDriving(snap, "a healthy plant stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_SAFE, "a healthy plant")
 
 
 class TestEncoderStopsUpdating(InjectionFixture):
@@ -81,6 +90,7 @@ class TestEncoderStopsUpdating(InjectionFixture):
         self.assertFalse(snap["rotation_stale"])
         self.assertLess(snap["rotation_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertStillDriving(snap, "a frozen encoder stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_DEGRADED, "a frozen encoder")
 
 
 class TestRotationStopsUpdating(InjectionFixture):
@@ -95,6 +105,7 @@ class TestRotationStopsUpdating(InjectionFixture):
         self.assertFalse(snap["encoder_stale"])
         self.assertNotEqual(snap["rotation_fb"], ROTATE)
         self.assertStillDriving(snap, "frozen rotation feedback stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_DEGRADED, "frozen rotation")
 
 
 class TestImpossibleValues(InjectionFixture):
@@ -107,6 +118,7 @@ class TestImpossibleValues(InjectionFixture):
         self.assertLess(snap["encoder_age_ms"], rp.FEEDBACK_STALE_MS)
         self.assertEqual(snap["fault_status"] & rp.FAULT_STALE_FEEDBACK, 0)
         self.assertStillDriving(snap, "an impossible encoder value stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_DEGRADED, "an impossible encoder value")
 
     def test_an_impossible_rotation_value_is_reported_as_invalid(self):
         snap = self.snapshot_with("rotation-impossible")
@@ -118,6 +130,7 @@ class TestImpossibleValues(InjectionFixture):
         self.assertGreater(snap["rotation_fb"], rp.CMD_MAX)
         self.assertStillDriving(snap,
                                 "an impossible rotation value stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_DEGRADED, "an impossible rotation value")
 
 
 class TestDelayedFeedback(InjectionFixture):
@@ -132,6 +145,7 @@ class TestDelayedFeedback(InjectionFixture):
         self.assertEqual(snap["fault_status"] & rp.FAULT_ENCODER_FAULT, 0)
         self.assertEqual(snap["fault_status"] & rp.FAULT_ROTATION_FAULT, 0)
         self.assertStillDriving(snap, "delayed feedback stopped the rover")
+        self.assertStatus(snap, rp.SAFETY_STATUS_DEGRADED, "delayed feedback")
 
     def test_a_delayed_channel_is_the_delay_asked_for(self):
         delayed = self.snapshot_with("delayed")

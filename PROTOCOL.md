@@ -1,4 +1,4 @@
-# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.10)
+# Rover Onboard Computer ↔ Embedded Controller Protocol (v0.12)
 
 **Scope:** Onboard computer (Jetson Orin Nano, candidate) ↔ embedded controller
 (**Teensy 4.1**, NXP i.MX RT1062, C++ / Teensyduino), over **USB serial (UART)**.
@@ -135,10 +135,53 @@
 > a whole byte with 252 values spare — so v0.9 adds no frame and changes no
 > field width. `PROTOCOL_VERSION` is 9.
 >
-> **v0.10 — rotation replaces steering.** The rover turns the way a tank
+> **v0.10 — one status the base station can read at a glance.** Task 6 Group E.
+> Every problem the rover detects is sorted into Systems' three levels:
+>
+> * **SAFE** — nothing is wrong. This is a status, not the `SAFE` mode: a
+>   healthy rover driving in `TELEOP` reports mode `TELEOP`, status `SAFE`.
+> * **DEGRADED** — something is off but the rover still works. Clears by itself.
+> * **FAULT** — the rover is stopped, or something it needs is gone. Stays until
+>   the operator commands `SAFE`.
+>
+> The status rides in a new seventh frame, `TELEM_SAFETY` (`0x206`, §3.8),
+> together with the STOP and E-stop state and how long ago the Jetson was last
+> heard. That completes Task 6 E2's list. Telemetry is therefore **seven
+> frames** per cycle. The status only reports: it never changes what the rover
+> does. `PROTOCOL_VERSION` is 10.
+>
+> **v0.11 — Task 6 Group A: command path and authority.** Every `CONTROL`
+> frame now goes through one command arbiter and gets one verdict (§5.8).
+> Three changes the Jetson will notice:
+>
+> * **A frame from the wrong producer is rejected, not just refused.** It no
+>   longer refreshes the command watchdog and no longer replaces the command
+>   being acted on (Task 6 A2, A3). This reverses the v0.6 "refused, not
+>   rejected" rule. A stream of nothing but wrong-source frames now times out;
+>   `FAULT_CMD_SOURCE` stays raised for a second so the timeout still names
+>   its cause.
+> * **STOP latches.** It is honoured from either producer in any mode once the
+>   frame is intact and well formed, and it holds until an accepted *neutral*
+>   command (drive 0, steer 0) **from the operator** re-arms it. A later motion
+>   command never releases it, and the autonomy stack cannot release it at all.
+>   The controller boots with STOP latched, and `autonomy_abort` while
+>   `AUTONOMOUS` is now a STOP.
+> * **The operator hands `AUTONOMOUS` over without STOP.** A grant with
+>   `stop = 1` would latch a STOP that autonomy is not allowed to release.
+> * **Motion in `SAFE` is rejected** (`CMD_STATUS_MODE_CONFLICT = 5`).
+>   Refused mode requests and `SAFE`-plus-motion raise the new
+>   `FAULT_MODE_CONFLICT` (`0x2000`).
+>
+> `jetson_link`, `JETSON_LINK_LOST` and `jetson_age_ms` are now measured from the
+> last readable frame instead of the last accepted one, so a Jetson that is
+> talking but sending only rejected frames reads `LINK_OK` while its command
+> times out. No frame layout changed.
+> `PROTOCOL_VERSION` is 11.
+>
+> **v0.12 — rotation replaces steering.** The rover turns the way a tank
 > does. Each side of the drivetrain runs at its own speed, and the rover turns
 > because the two differ; drive them opposite and it spins in place. There is no
-> steering actuator, and up to v0.9 this protocol described one anyway — a
+> steering actuator, and up to v0.11 this protocol described one anyway — a
 > steering command, and a steering *position* fed back from a simulated
 > actuator. That described a vehicle this rover is not.
 >
@@ -146,7 +189,7 @@
 > is what one field in each direction is called, what it means, and where the
 > feedback comes from:
 >
-> | v0.9 | v0.10 | What changed beyond the name |
+> | v0.11 | v0.12 | What changed beyond the name |
 > |---|---|---|
 > | `steer_cmd` (`CONTROL` 2–3) | `rotate_cmd` | How fast to turn, not which way the wheels point |
 > | `steer_fb` (`TELEM_DRIVE_L` 4–5) | `rotation_fb` | Measured from the wheel pair, not from a steering sensor (§3.2) |
@@ -166,10 +209,10 @@
 >   it is a real measurement on real hardware instead of a sensor the rover does
 >   not have. The same inversion gives the forward speed.
 > * **One fewer output channel.** The drive stage emits two pulse widths, one
->   per side. v0.9's third channel for a steering actuator is gone, and so is
+>   per side. v0.11's third channel for a steering actuator is gone, and so is
 >   the "do not wire both" hazard that came with it (§5.4).
 >
-> `PROTOCOL_VERSION` is 10.
+> `PROTOCOL_VERSION` is 12.
 >
 > Full field tables with types, units, ranges, meanings and update rates are in
 > section 3.
@@ -194,11 +237,12 @@
 | Framing | SLIP (RFC 1055) around `id_low, id_high, <8 frame bytes>` (§2.3) |
 | Frame format | 11-bit message identifiers, **every frame 8 bytes** |
 | CONTROL rate | 20 Hz (1 frame per cycle) |
-| TELEMETRY rate | 20 Hz (6 frames per cycle = 120 frames/s) |
+| TELEMETRY rate | 20 Hz (7 frames per cycle = 140 frames/s) |
 | Byte order | Little-endian, written byte-by-byte (not struct-punned) |
 
-A framed message is at most 22 bytes on the wire, so seven per cycle is under
-3,100 bytes/s, far below what the link carries.
+A framed message is at most 22 bytes on the wire, so eight per cycle (one
+`CONTROL`, seven telemetry) is about 3,520 bytes/s, far below what the link
+carries.
 
 ### 2.1 Identifiers
 
@@ -216,6 +260,7 @@ still seed the CRC (§4.1).
 | **`0x203`** | `TELEM_STATE` | controller → Jetson | 8 | 20 Hz |
 | **`0x204`** | `TELEM_CMD_ECHO` | controller → Jetson | 8 | 20 Hz |
 | **`0x205`** | `TELEM_FEEDBACK` | controller → Jetson | 8 | 20 Hz |
+| **`0x206`** | `TELEM_SAFETY` *(v0.10)* | controller → Jetson | 8 | 20 Hz |
 
 ### 2.2 Frame envelope
 
@@ -233,12 +278,12 @@ Every frame, both directions, has the same shape:
 | `seq` | uint8 | frames | 0–255, **wraps** | Increments once per transmitted cycle. Receiver uses the delta: 1 healthy, 0 duplicate, >1 frames lost. |
 | `crc8` | uint8 | — | 0–255 | CRC-8/SAE-J1850 over the message id then bytes 0–6. See section 4. |
 
-**Why six 8-byte telemetry frames.** The 8-byte size is inherited from
-Classic CAN. Serial has no such limit, and collapsing the six frames into one
+**Why seven 8-byte telemetry frames.** The 8-byte size is inherited from
+Classic CAN. Serial has no such limit, and collapsing the seven frames into one
 packet is planned as the next protocol revision.
 
-**Snapshot tearing.** All six telemetry frames of one cycle carry the **same
-`seq`**. The Jetson therefore knows whether the six frames it holds came from
+**Snapshot tearing.** All seven telemetry frames of one cycle carry the **same
+`seq`**. The Jetson therefore knows whether the seven frames it holds came from
 one cycle or straddle two, and can discard or flag a torn snapshot instead of
 silently mixing a fresh encoder reading with a stale fault word.
 `host/jetson_test.py` counts torn snapshots; a clean link produces zero.
@@ -293,12 +338,12 @@ Nothing in either direction is "to be added later".
 | command source (Task 4) | `flags` bit 7 | bool |
 | checksum / CRC | `CONTROL` byte 7 | uint8 CRC-8 |
 
-**MCU → Jetson telemetry packet** — one logical packet, sent as six frames of
-a shared cycle (§2.2, §3.2–3.7):
+**MCU → Jetson telemetry packet** — one logical packet, sent as seven frames of
+a shared cycle (§2.2, §3.2–3.8):
 
 | Required field | Where | Type |
 |---|---|---|
-| sequence number | byte 6 of all six frames | uint8 |
+| sequence number | byte 6 of all seven frames | uint8 |
 | encoder values | `TELEM_DRIVE_L` / `_R` bytes 0–3 | int32 ×2 |
 | rotation feedback | `TELEM_DRIVE_L` bytes 4–5 | int16 |
 | current status | `TELEM_POWER` bytes 0–1 | int16 |
@@ -318,7 +363,10 @@ a shared cycle (§2.2, §3.2–3.7):
 | encoder feedback age (Task 5) | `TELEM_FEEDBACK` bytes 0–1 | uint16 |
 | rotation feedback age (Task 5) | `TELEM_FEEDBACK` bytes 2–3 | uint16 |
 | stale / invalid feedback (Task 5) | `TELEM_FEEDBACK` byte 5 | uint8 bitfield |
-| checksum / CRC | byte 7 of all six frames | uint8 CRC-8 |
+| overall safety status (Task 6 E) | `TELEM_SAFETY` byte 0 | uint8 enum |
+| STOP and E-stop state (Task 6 E) | `TELEM_SAFETY` byte 1 | uint8 bitfield |
+| Jetson heartbeat age (Task 6 E) | `TELEM_SAFETY` bytes 2–3 | uint16 |
+| checksum / CRC | byte 7 of all seven frames | uint8 CRC-8 |
 
 Task 4's feedback loop asks for six fields by name. Five were already here —
 current mode, controller health, command age and fault state, plus the
@@ -404,8 +452,8 @@ controller on the bus *before* a host may send it.
 
 | Bits | Field | Type | Range | Meaning |
 |---|---|---|---|---|
-| 0 | `stop` | bool | 0/1 | Stop now, regardless of `mode`. Takes effect on the cycle it arrives — no coast frame. Separate from `mode` so an e-stop can be asserted **and released** without a mode round trip. |
-| 1 | `autonomy_abort` | bool | 0/1 | Abandon the current autonomous task. **Forces a stop while `mode == AUTONOMOUS`**; in `TELEOP` the operator is already driving, so it has no autonomous task to abort and does not stop. ⚠️ *This behaviour is a judgement call, not spelled out by the requirement — flagged for review.* |
+| 0 | `stop` | bool | 0/1 | Stop now, regardless of `mode` or producer. Takes effect on the cycle it arrives — no coast frame. **Latches since v0.11**: it holds until an accepted neutral frame (`drive_cmd = rotate_cmd = 0`, `stop = 0`) **from the operator** re-arms it, so the next motion command cannot undo it and the autonomy stack cannot release it (§5.8). Separate from `mode`, so it is asserted **and released** without a mode round trip. |
+| 1 | `autonomy_abort` | bool | 0/1 | Abandon the current autonomous task. **Forces a stop while `mode == AUTONOMOUS`**, and since v0.11 latches exactly like `stop` (§5.8); in `TELEOP` the operator is already driving, so it has no autonomous task to abort and does not stop. ⚠️ *This behaviour is a judgement call, not spelled out by the requirement — flagged for review.* |
 | 2 | `return_request` | bool | 0/1 | Begin the return-to-base behaviour. Carried, and since v0.6 **acknowledged** in `TELEM_CMD_ECHO` bit 6 while `mode == AUTONOMOUS`; the controller still takes no low-level action on it — see §3.1.6. |
 | 3–5 | `indicator_request` | uint8 | **0–4** | Requested status-indicator state. `0=OFF, 1=TELEOP, 2=AUTONOMOUS, 3=ARRIVED, 4=FAULT`. 5–7 are reachable on the wire and **reject the frame**. The controller honours this only where it agrees with its own mode — see §3.5. |
 | 6 | `c2_lost` | bool | 0/1 | `1` = the Jetson has lost the base-station (C2) link. The Jetson's report on a link the controller cannot see — see below. |
@@ -508,30 +556,39 @@ autonomy command executing after the operator has taken over, or the reverse.
 
 | `mode` | Owner | A frame from the other producer |
 |---|---|---|
-| `AUTONOMOUS` | the autonomy stack (`from_autonomy = 1`) | accepted, motion refused |
-| `TELEOP` | the human operator (`from_autonomy = 0`) | accepted, motion refused |
+| `AUTONOMOUS` | the autonomy stack (`from_autonomy = 1`) | **rejected** (`WRONG_SOURCE`, v0.11) |
+| `TELEOP` | the human operator (`from_autonomy = 0`) | **rejected** (`WRONG_SOURCE`, v0.11) |
 | `SAFE` | nobody — nothing may move, so there is nothing to own | no mismatch possible |
 
-**Refused, not rejected.** A mismatched frame is *well formed*. It decodes, it
-refreshes the command watchdog, its `mode` is echoed and its safety flags are
-obeyed — only `drive_cmd`, `rotate_cmd` and an `ARRIVED` indicator request are
-dropped. Rejecting it instead would turn a Jetson-side mux bug into a comm
-timeout, stopping the rover and pointing the operator at the wrong fault. What
-the operator gets instead is `CMD_STATUS_WRONG_SOURCE` in `TELEM_CMD_ECHO` and
-`FAULT_CMD_SOURCE` in `fault_status`, both naming the actual problem. The
-condition is self-clearing: the next authorised frame drops it.
+**Rejected, since v0.11.** Until v0.10 a mismatched frame was *refused*: it
+decoded, refreshed the command watchdog and replaced the command, and only its
+motion was dropped. Task 6 (A2, A3) reverses that. A readable frame is not
+therefore a valid command, and a frame from the wrong producer is not a
+heartbeat. It is rejected at gate 3 (§5.8): it does not refresh the watchdog
+and does not replace the command being acted on, so the rightful producer
+keeps driving without the outputs flapping between the two.
+
+The cost v0.6 was guarding against — a mux bug turning into a comm timeout
+that points the operator at the wrong fault — is now handled by reporting,
+not by keeping the rover alive on bad frames. `FAULT_CMD_SOURCE` stays raised
+for `REJECT_REPORT_HOLD_MS` after the last rejection, so it is still there
+beside `COMM_TIMEOUT`, and `jetson_link` stays `OK` because the Jetson is still
+talking. `CMD_STATUS_WRONG_SOURCE` names the verdict on the last frame.
 
 Since v0.7 two cases are **not** reported as a mismatch, because neither asks
 for motion from the wrong producer:
 
-- **A frame with `stop = 1`.** This is what makes the operator's grant frame
-  work (§3.1.7). The operator asks for `AUTONOMOUS` with the stop flag set, and
-  that is a hand-over, not an operator trying to drive in autonomy's mode.
+- **A frame with `stop = 1`.** STOP is honoured from either producer (§5.8).
+  Until v0.11 this was also how the operator's grant frame worked; since v0.11
+  the grant is a neutral hand-over without STOP instead (§3.1.7).
 - **A frame whose mode request was refused.** Its verdict is `MODE_REFUSED`,
-  which already names the problem.
+  which already names the problem, and since v0.11 it raises
+  `FAULT_MODE_CONFLICT` instead.
 
 **Safety flags are never gated by it.** `stop`, `autonomy_abort`,
-`return_request` and `c2_lost` are honoured from either producer, because
+`return_request` and `c2_lost` are honoured from either producer (`stop` and
+`autonomy_abort` by skipping gate 3, §5.8; `return_request` and `c2_lost`
+because they are read from every readable frame, accepted or not), because
 anyone who can see the rover is in trouble must be able to stop it, and because
 under rule 1.e.xi signalling a stop or a return is the *operator's* action
 during an autonomous run. Only the two fields that assert what the rover is
@@ -629,13 +686,14 @@ Three further conditions refuse a request that the table would allow:
 An accepted `SAFE` request also **clears the latched fault causes** from
 `fault_status` (§3.4).
 
-**What a refusal looks like.** The frame is still *well formed*, so it is
-accepted like any other: it refreshes the watchdog and its safety flags are
-obeyed. Its mode request is ignored and its motion is not applied.
-`TELEM_CMD_ECHO.cmd_status` reads `MODE_REFUSED`, and `TELEM_STATE.mode` shows
-the mode the rover actually stayed in. The verdict stops being reported once
-the frame goes stale, because by then it is no longer a live request; the
-verdict falls back to `STOPPED` (§3.6).
+**What a refusal looks like.** The frame is *readable*, but since v0.11 it is
+**rejected** (§5.8): it does not refresh the watchdog and does not replace the
+command being acted on. Its mode request is ignored and its motion is not
+applied. `TELEM_CMD_ECHO.cmd_status` reads `MODE_REFUSED`,
+`FAULT_MODE_CONFLICT` is raised, and `TELEM_STATE.mode` shows the mode the
+rover actually stayed in. The verdict stops being reported once no readable
+frame has arrived for a watchdog period; it then falls back to `STOPPED`
+(§3.6).
 
 **`TELEOP` ↔ `AUTONOMOUS` is direct, operator only.** The Systems spec is not
 clear on whether switching between the two motion modes must pass through
@@ -648,14 +706,23 @@ single cell in the table, and it is listed in §9 until Systems confirms it.
   nothing to move:
 
   ```
-  mode=AUTONOMOUS, from_autonomy=0, stop=1, drive_cmd=0, rotate_cmd=0
+  mode=AUTONOMOUS, from_autonomy=0, stop=0, drive_cmd=0, rotate_cmd=0
   ```
 
-  The autonomy stack then sends ordinary `mode=AUTONOMOUS, from_autonomy=1`
-  frames, which are no-op requests in the mode it now owns. `TELEOP` needs no
-  separate grant: the operator both grants it and drives it, so the operator's
-  first `TELEOP` frame may already carry motion. `stop = 1` is what keeps the grant frame from reading as
-  an operator trying to drive in autonomy's mode (§3.1.5).
+  The arbiter accepts this as a hand-over, not as the operator trying to drive
+  in autonomy's mode (§5.8). **Since v0.11 it must not carry `stop = 1`:** only
+  the operator can release a STOP, so a STOP in the grant would leave the
+  autonomy stack unable to drive. Send the grant until `TELEM_STATE.mode` shows
+  the new mode, then stop: once the rover is `AUTONOMOUS`, further operator
+  frames are wrong-source frames and raise `FAULT_CMD_SOURCE`. The autonomy
+  stack then sends ordinary `mode=AUTONOMOUS, from_autonomy=1` frames. `TELEOP`
+  needs no separate grant: the operator both grants it and drives it, so the
+  operator's first `TELEOP` frame may already carry motion.
+- **Only the operator releases a STOP** (v0.11, Systems). A motion command never
+  releases it, and nothing from the autonomy stack does. The operator sends one
+  neutral frame. In `AUTONOMOUS` that means taking `TELEOP` (or `SAFE`) at
+  neutral, then handing `AUTONOMOUS` back. The controller also boots with STOP
+  latched; the first neutral `SAFE` frame from the operator releases it.
 - **Send `SAFE` after any fault before driving again.** Once `TELEM_STATE.mode`
   reads `FAULT`, requests for `TELEOP` or `AUTONOMOUS` come back as
   `MODE_REFUSED` until a `SAFE` request has been accepted. Read `fault_status`
@@ -724,10 +791,12 @@ left. Bits `0x0001`–`0x0040` keep their v0.3 values.
 | `0x0080` | `C2_LINK_LOST` | The last `CONTROL` frame reported the base-station link lost (`c2_lost = 1`). Raised in every mode; stops the rover only in `TELEOP` (§3.1.3). Cleared once the value goes stale (§3.5) **unless** it is the latched cause of a `FAULT`, see below |
 | `0x0100` | `SEQ_GAP` | CONTROL frames were lost, duplicated or reordered |
 | `0x0200` | `CRC_ERROR` | Application-layer CRC mismatch on our id |
-| `0x0400` | `CMD_SOURCE` | A command arrived from the producer that does not own the current mode: an autonomy frame in `TELEOP`, or an operator frame in `AUTONOMOUS`. Drive and rotation are refused; see §3.1.5 |
+| `0x0400` | `CMD_SOURCE` | A command arrived from the producer that does not own the current mode: an autonomy frame in `TELEOP`, or an operator frame in `AUTONOMOUS`. Since v0.11 the frame is **rejected** (§3.1.5, §5.8). Held for `REJECT_REPORT_HOLD_MS` after the last such frame, so an intermittent sender is visible at 20 Hz and the bit outlives the `COMM_TIMEOUT` it can cause. Cleared by an accepted `SAFE` request |
 | `0x0800` | `STALE_FEEDBACK` | **v0.8.** A feedback channel has not been refreshed within `FEEDBACK_STALE_MS`, so the controller will not vouch for the value it is still reporting. Which channel is in `TELEM_FEEDBACK.flags` (§3.7). Self-clearing. **Reported only** — the safe-state response is Task 6 |
-| `0x1000` | `ROTATION_FAULT` | **v0.8**, renamed from `STEERING_FAULT` in v0.10. Rotation feedback outside `CMD_MIN … CMD_MAX`, i.e. a turn rate the wheel pair could not have produced. Self-clearing. Reported only |
-| `0x2000`–`0x8000` | *reserved* | |
+| `0x1000` | `ROTATION_FAULT` | **v0.8**, renamed from `STEERING_FAULT` in v0.12. Rotation feedback outside `CMD_MIN … CMD_MAX`, i.e. a turn rate the wheel pair could not have produced. Self-clearing. Reported only |
+| `0x2000` | `MODE_CONFLICT` | **v0.11.** A readable frame conflicted with the mode state machine: it asked for a mode change the controller refused (`MODE_REFUSED`), or for motion in a mode that does not permit it (`SAFE` + drive, `MODE_CONFLICT`). The frame is rejected (§5.8). Held and cleared like `CMD_SOURCE` |
+| `0x4000` | `JETSON_LINK_LOST` | No readable `CONTROL` frame for `JETSON_LINK_TIMEOUT_MS`, or none ever. Separate from `COMM_TIMEOUT` and `C2_LINK_LOST` (§5.7). Self-clearing |
+| `0x8000` | *reserved* | |
 
 `PROTOCOL_ERROR`, `CRC_ERROR` and `SEQ_GAP` all self-clear when a valid,
 contiguous frame arrives, so fixing the sender clears the fault rather than
@@ -801,8 +870,13 @@ station."* Treating C2 loss as equivalent to Jetson loss would stop the rover
 exactly where the rules require it to keep going, and forfeit the 25 points for
 that target.
 
-`jetson_link` the controller measures for itself, from the command watchdog and
-from sequence gaps or CRC errors seen within the last `LINK_DEGRADED_HOLD_MS`.
+`jetson_link` the controller measures for itself, from the last *readable* frame
+(one that passed gates 1 and 2, §5.8): `LINK_LOST` after
+`JETSON_LINK_TIMEOUT_MS` (500 ms) without one, `LINK_DEGRADED` after 300 ms
+without one or after a sequence gap or CRC error within the last
+`LINK_DEGRADED_HOLD_MS`, otherwise `LINK_OK` (§5.7). Since v0.11 this is not the
+command watchdog, which only *accepted* frames refresh: a Jetson sending nothing
+but rejected frames is alive, but its command is stale.
 
 `c2_link` it cannot measure at all — it has no radio — so the field is only
 ever the `c2_lost` bit the Jetson forwarded, mapped by `c2LinkState()`:
@@ -810,7 +884,7 @@ ever the `c2_lost` bit the Jetson forwarded, mapped by `c2LinkState()`:
 | Condition | `c2_link` | `FAULT_C2_LINK_LOST` |
 |---|---|---|
 | No valid `CONTROL` frame has ever arrived | `LINK_NOT_REPORTED` | clear |
-| `JETSON_HEARTBEAT_LOST` — the forwarded value is **stale** | `LINK_NOT_REPORTED` | clear |
+| `JETSON_HEARTBEAT_LOST` — no readable frame for a watchdog period, so the forwarded value is **stale** (v0.11: rejected frames still count as readable) | `LINK_NOT_REPORTED` | clear |
 | Last frame said `c2_lost = 1` | `LINK_LOST` | **set** |
 | Last frame said `c2_lost = 0` | `LINK_OK` | clear |
 
@@ -1012,22 +1086,25 @@ being acted on.
 | 7 | *reserved* | **0** | The last reserved bit anywhere in this protocol. |
 
 **`cmd_status`** — the single most important reason the drive stage is seeing
-what it is. The controller checks the conditions in the order
-`NO_COMMAND`, `MODE_REFUSED`, `STOPPED`, `WRONG_SOURCE`, `APPLIED`, and the
+what it is. The controller checks, in order: `NO_COMMAND` if no readable frame
+has arrived; then, while the last readable frame is fresh, its gate-3 verdict if
+it was rejected (`MODE_REFUSED`, `MODE_CONFLICT`, `WRONG_SOURCE`); then
+`STOPPED`; then `APPLIED`. The
 first match wins (`RoverController::commandStatus()`):
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | `APPLIED` | the echoed drive and rotation are what the drive stage was handed |
+| 0 | `APPLIED` | the echoed drive and rotation are what the drive stage was handed. Right after a hand-over that is 0 and 0, until the new owner sends a command |
 | 1 | `STOPPED` | a stop condition zeroed them: the command watchdog, the `stop` flag, a mode that does not permit motion (`SAFE` or `FAULT`), an autonomy abort, or C2 loss in `TELEOP`. *Which* one is in `fault_status` and `TELEM_STATE.mode` |
-| 2 | `WRONG_SOURCE` | the frame was valid and the rover is not stopped, but its producer does not own the current mode, so its motion was refused (§3.1.5) |
+| 2 | `WRONG_SOURCE` | the last readable frame came from a producer that does not own the current mode, and was rejected (§3.1.5). Since v0.11 the echoed drive is the **previous accepted command**, which carries on until it is replaced or times out (§5.8) |
 | 3 | `NO_COMMAND` | no valid `CONTROL` frame has ever arrived |
 | 4 | `MODE_REFUSED` | **v0.7.** The last frame asked for a mode the controller is not in, and it was not granted: the transition is not allowed for that producer, the rover is latched in `FAULT`, or a condition in §3.1.7 refused it. `TELEM_STATE.mode` shows the mode the rover stayed in. Not reported once the frame is stale; the verdict then falls back to `STOPPED` |
+| 5 | `MODE_CONFLICT` | **v0.11.** The last readable frame asked for motion in a mode that does not permit it (`SAFE` + drive) and was rejected. Stale the same way as `MODE_REFUSED` |
 
 `MODE_REFUSED` ranks above `STOPPED` on purpose. A rover in `FAULT` that keeps
 receiving `TELEOP` requests is stopped *because* those requests are refused, and
-"send `SAFE`" is the action that verdict asks for. Values 5–7 fit in the 3-bit
-field (`CMD_STATUS_MAX = 7`) and are unassigned.
+"send `SAFE`" is the action that verdict asks for. Values up to 7 fit in the 3-bit
+field (`CMD_STATUS_MAX = 7`); 6 and 7 are unassigned.
 
 **`last_decode` is a separate field from the verdict, on purpose.** A frame can
 be rejected — a bad CRC, say — while an older accepted command is still being
@@ -1158,6 +1235,83 @@ CRC — and the only unclaimed byte in the whole set is `TELEM_STATE` byte 5,
 which cannot hold a source and two 16-bit ages. §2.1's priority ordering puts
 `0x205` last, which is right: it is the least urgent frame in the cycle.
 
+### 3.8 `TELEM_SAFETY` — `0x206`, DLC 8, 20 Hz *(v0.10)*
+
+The rover's overall safety status in one byte, in Systems' SAFE / DEGRADED /
+FAULT model, plus the STOP and E-stop state and how long ago the Jetson was
+last heard. Task 6 Group E.
+
+| Byte | Field | Type | Values | Meaning |
+|---|---|---|---|---|
+| 0 | `status` | uint8 | 0–2 | `0=SAFE` nothing is wrong, `1=DEGRADED` something is off but the rover still works, `2=FAULT` the rover is stopped or something it needs is gone. **3–255 reject the frame.** |
+| 1 | `flags` | uint8 | bits 0–3 | bit 0 `STOP`: the STOP latch is set (§5.8), also before the first command. It stays set until the operator releases it. bit 1 `ESTOP_ACTIVE`: the E-stop sense line reads pressed. bit 2 `ESTOP_LATCHED`: an E-stop was seen and not yet cleared by `SAFE`. bit 3 `FAULT_HELD`: the status is `FAULT` only because of a problem that has since cleared; send `SAFE`. Bits 4–7 are reserved and must be 0. |
+| 2–3 | `jetson_age_ms` | uint16 | 0…65534, `0xFFFF` = never | ms since the last readable frame from the Jetson, with the same reserved values as `cmd_age_ms`. Since v0.11 a rejected command resets this but not `cmd_age_ms` (§5.8), so the two differ when the Jetson is talking but its commands are refused. |
+| 4–5 | reserved | — | 0 | Must be 0. Anything else rejects the frame. |
+
+**How the status is decided.** One function, `RoverController::safetyStatus()`,
+checks from worst to mildest, so the worst condition wins:
+
+| Condition | Status |
+|---|---|
+| Active mode `FAULT` or `ESTOP`: stopped by a fault, or by the E-stop | FAULT |
+| No Jetson connection (`jetson_link` = `LOST`), in any mode, including just after power-on | FAULT |
+| Over-current, or the drive stage reports `FAULT`, in any mode | FAULT |
+| Base-station link lost, in any mode, or a C2 loss held from `AUTONOMOUS` (below) | FAULT |
+| Any other fault bit: stale or impossible feedback, low battery, damaged or malformed frames, lost frames, a wrong-source or refused command, a watchdog restart | DEGRADED |
+| *(Task 7 part 5)* A device's health state calls for it (§5.6): the Jetson's USB port closed, or a fitted power monitor missing or broken, is FAULT; GNSS, Arm or Science missing or broken is DEGRADED. GNSS, power, Arm and Science are not fitted yet | FAULT or DEGRADED |
+| `jetson_link` = `DEGRADED`, or the drive stage reports `DEGRADED` | DEGRADED |
+| None of the above | SAFE |
+
+The fault bits are sorted by `FAULT_LEVEL_BITS` and `DEGRADED_LEVEL_BITS` in
+`rover_protocol.h`. A bit in neither list counts as `FAULT`, so a new bit is
+never under-reported, and the test `every_named_fault_bit_has_a_level` fails
+until someone gives it a level. Each row above is also a row of the
+`STATUS_RULES` table in `tests/cpp/test_controller.cpp` (the `status:` lines in
+`make test-cpp`).
+
+**Clearing (Systems).** `DEGRADED` clears by itself when the problem goes away.
+`FAULT` stays until the operator commands `SAFE`; if the rover is already in
+`SAFE`, it clears when the problem does. Most `FAULT` causes already latch the
+`FAULT` or `ESTOP` mode, so they stay without anything new. The one that does
+not is a base-station link lost while `AUTONOMOUS`, where the rover is built to
+keep driving.
+
+**Base-station link lost while `AUTONOMOUS` — pending Systems.**
+`C2_AUTONOMY_FAULT_POLICY` in `rover_config.h`:
+
+| Policy | Status after the link comes back |
+|---|---|
+| `C2_FAULT_HOLD_UNTIL_SAFE` *(current: Systems' answer as given)* | stays `FAULT`, with `FAULT_HELD` set, until the operator commands `SAFE` |
+| `C2_FAULT_CLEAR_WITH_LINK` | back to `SAFE` (or whatever else applies) |
+
+Either way the rover keeps driving: the status reports, it never stops the
+rover (`the_status_does_not_change_what_the_rover_does`). Under the current
+policy, one radio dropout leaves the status at `FAULT` for the rest of an
+autonomous run, because the only way to clear it, `SAFE`, also ends the run.
+That trade-off is the open question for Systems.
+
+**The E-stop.** Systems: pressing the E-stop cuts all power, the Teensy
+included, so in practice the base station sees every frame stop. The
+`ESTOP_ACTIVE` and `ESTOP_LATCHED` flags can only show while the Teensy still
+has power, which is the case Group C's sense line covers (§5.5).
+
+**Task 6 E2 checklist.** Where each item E2 asks for is reported (new in bold):
+
+| Task 6 E2 item | Where |
+|---|---|
+| current operating mode | `TELEM_STATE.mode` |
+| active command source | `TELEM_FEEDBACK.cmd_source` |
+| commanded drive / rotation | `TELEM_CMD_ECHO.drive_applied` / `rotate_applied` |
+| measured drive / encoder feedback | `TELEM_DRIVE_L.enc_left`, `TELEM_DRIVE_R.enc_right` |
+| measured rotation | `TELEM_DRIVE_L.rotation_fb` |
+| command age | `TELEM_DRIVE_R.cmd_age_ms` |
+| Jetson heartbeat age / status | **`TELEM_SAFETY.jetson_age_ms`** / `TELEM_STATE.jetson_link` |
+| encoder age / rotation age | `TELEM_FEEDBACK.encoder_age_ms` / `rotation_age_ms` |
+| STOP state | **`TELEM_SAFETY.flags` bit 0** |
+| E-stop state | `TELEM_STATE.mode` = `ESTOP` and **`TELEM_SAFETY.flags` bits 1–2**; every frame stops when power is cut |
+| warning / fault flags | `TELEM_POWER.fault_status` |
+| current safe / degraded / fault status | **`TELEM_SAFETY.status`** |
+
 ## 4. Integrity
 
 | Concern | Provided by |
@@ -1216,10 +1370,11 @@ resulting stop is diagnosable rather than silent.
 
 ### 5.1 The fail-safe rule
 
-Six triggers — **comm timeout**, **explicit `stop`**, **any mode that does not
-positively permit motion**, **`autonomy_abort` while `AUTONOMOUS`**,
-**`c2_lost` while `TELEOP`**, and since v0.9 **an asserted or latched E-stop**
-(§5.5) — all force a stop through a single function,
+Five triggers — **comm timeout**, **the STOP latch** (set by `stop`, or by
+`autonomy_abort` while `AUTONOMOUS`; §5.8), **any mode that does not
+positively permit motion**, **`c2_lost` while `TELEOP`**, and since v0.11
+**an asserted or latched E-stop** (§5.5) — all force a stop through a single
+function,
 `RoverController::effectiveStop()`. (Since v0.7 a critical hardware fault reaches
 it through the same "mode does not permit motion" trigger, by way of `FAULT`;
 see below.) There is exactly one place in the codebase
@@ -1227,7 +1382,7 @@ where "should this rover be moving?" is answered. `commandedOutputs()` then
 zeroes drive and rotation *before* they reach the motor layer, so a future edit to
 `setMotorOutputs()` cannot accidentally act on a stale command.
 
-The first and fifth are deliberately different. A silent Jetson stops the rover
+The first and fourth are deliberately different. A silent Jetson stops the rover
 in **every** mode, because nothing is driving it. C2 loss stops it only in
 `TELEOP`, because an autonomous Jetson drives perfectly well without the base
 station — and the autonomy course is laid out so that it has to (§3.1.3).
@@ -1259,14 +1414,18 @@ rover must not move, a refusal means *this command* is not the rover's to obey
 — but both end in `commandedOutputs()`, so there is still exactly one place
 where a command becomes an output.
 
-One consequence is worth stating rather than discovering. A rover receiving
-only unauthorised commands is **not stopped**: it sits in a motion-permitting
-mode with the drive stage energized at neutral, ready to move the instant an
-authorised command arrives, with `FAULT_CMD_SOURCE` and
-`CMD_STATUS_WRONG_SOURCE` reported at 20 Hz. It is not moving, so it is not a
-hazard, and treating it as a stop would need a timer and more state for no
-behavioural gain. It would also make a mux bug look like a safety event, which
-is the fault-diagnosis mistake this protocol has already fixed once.
+**v0.11 moved that check from the output to the input.** The arbiter (§5.8)
+rejects the frame, so a command whose producer does not own the mode never
+becomes the command the drive stage is handed. `commandedOutputs()` still
+re-checks that the active command's producer owns the active mode, as a second
+line rather than the first.
+
+One consequence is worth stating rather than discovering. Since v0.11 a rover
+receiving only unauthorised commands **is** stopped once the command watchdog
+expires, because those frames are not a heartbeat (Task 6 A3). Until then it
+keeps acting on the last accepted command, exactly as it would through a gap
+in the link. `FAULT_CMD_SOURCE` stays raised beside `COMM_TIMEOUT` and
+`jetson_link` stays `OK`, so the timeout still names its real cause.
 
 ### 5.5 E-stop, safe startup and safe reset (v0.9)
 
@@ -1315,13 +1474,15 @@ Three refusals are worth stating, each with a test behind it. A `SAFE` command
 **while the button is still down** does not clear the latch, so a reset cannot
 be pre-armed to spring free on release. An **autonomy-sourced** `SAFE` does not
 clear it either: a robot may not un-E-stop itself. And while latched, any motion
-command is refused and reported, rather than silently queued.
+command is held at zero and reported as `STOPPED`, and the command from before
+the E-stop never comes back. A `SAFE` frame that also asks for motion is
+rejected (§5.8), so it does not clear the latch.
 
 The clearing rule deliberately reuses the `FAULT` recovery shape (§3.1.7) —
 an operator asking for `SAFE` is the one gesture that means "I have looked at
 this". **The final procedure should match the Systems team's outline**; if they
 want a dedicated reset command or a physical key instead, the change is the
-first three lines of `requestMode()`.
+E-stop check at the end of `ingestFrame()`.
 
 **Safe startup.** `RoverController`'s constructor, not a later assignment, sets
 `mode_ = SAFE`, `stop = true`, `c2_lost = true`, the indicator `OFF`, the fault
@@ -1413,7 +1574,7 @@ What it does do:
 3. **Converts to servo/ESC pulse widths** — 1500 µs neutral, ±500 µs full
    scale — which is the one output language nearly all small-rover drive
    hardware understands. **Two** channels are emitted, `left` and `right`, one
-   per side of the drivetrain. Up to v0.9 there was a third for a steering
+   per side of the drivetrain. Up to v0.11 there was a third for a steering
    actuator, and a warning not to wire it alongside the differential mix; a
    rover that turns by rotation has no second way to steer, so the channel and
    the hazard are both gone.
@@ -1428,6 +1589,249 @@ What it does do:
 Like `rover_protocol.*` and `rover_controller.*` it is pure C++ with no
 Arduino dependency, so `tests/cpp/test_drive.cpp` exercises it natively and
 `tools/rover_sim` links the same source the Teensy compiles.
+
+### 5.6 The rover health snapshot (Task 7 part 5)
+
+**Nothing on the wire changes here, and `PROTOCOL_VERSION` stays 10.** This
+section describes a structure inside the firmware. The Jetson keeps receiving
+exactly the bytes it received before.
+
+`firmware/src/rover_health.h` defines one picture of how healthy the rover is,
+and `RoverController::health()` fills it in. Safety, telemetry and diagnostics
+read the same picture, so they cannot disagree. It has three parts.
+
+**1. One health state per device**, from the same list for all of them. The
+devices are the Jetson, the base-station link (C2), the drive stage, rotation,
+encoders, GNSS, power, Arm and Science.
+
+| State | Meaning |
+|---|---|
+| `NOT_INITIALIZED` | No good data from it yet since power-on |
+| `HEALTHY` | New data is arriving, and it makes sense |
+| `STALE` | Data is still being sent and read, but it is old or repeated: the Teensy reads it faster than the device updates it |
+| `DISCONNECTED` | A physical block: nothing is being read or sent at all |
+| `DEGRADED` | Still working, but not fully (for example, some Jetson messages lost) |
+| `FAULT` | It sends data that makes no sense, or says it is broken |
+
+`STALE` and `DISCONNECTED` are Systems' definitions (confirmed). They differ in
+*what* stopped, not in how long it has been, so each device has **one** time
+limit (`*_STALE_MS`). Each device driver reports two times: when new data last
+arrived, and when anything at all last came through (even old or repeated
+data), plus whether the hardware can see the link is broken. The rule, checked
+top to bottom:
+
+| What happened | State |
+|---|---|
+| Nothing good from it yet since power-on | `NOT_INITIALIZED` |
+| The hardware says the link is broken (cable out, USB port closed) | `DISCONNECTED`, straight away |
+| Nothing at all heard for the time limit | `DISCONNECTED` |
+| Still heard from, but no new data for the time limit | `STALE` |
+| New data, but it makes no sense, or the device says it is broken | `FAULT` |
+| Otherwise | `HEALTHY` |
+
+How each device fits the rule:
+
+| Device | Time limit | Notes |
+|---|---|---|
+| Jetson | `WATCHDOG_TIMEOUT_MS` | Frames still arriving but none usable (all damaged, say): `STALE`. No frames at all, or its USB port closed: `DISCONNECTED`. Recently lost or damaged frames: `DEGRADED`. The USB port closing is kept apart from `COMM_TIMEOUT` (Task 7 part 4) |
+| Base station (C2) | — | We only hear about it through the Jetson. The Jetson says it is lost: `DISCONNECTED`. The Jetson itself went quiet, so our news is old: `STALE` |
+| Drive stage | — | Reports its own `OK` / `DEGRADED` / `FAULT` every loop |
+| Encoders, rotation | `FEEDBACK_STALE_MS` | Read every loop today, so a value that stops changing shows `STALE`. A real driver can also report a broken link |
+| GNSS, power, Arm, Science | `*_STALE_MS` (provisional) | Not on the rover yet. They show `NOT_INITIALIZED` and change nothing until a driver reports for them (`*_FITTED` in `rover_config.h`) |
+
+**2. How serious each device's problem is.** When a device is `STALE`,
+`DISCONNECTED` or `FAULT` (or is fitted but has never reported), the rover's
+status is at least:
+
+| Device | Level |
+|---|---|
+| Jetson, base station, drive stage | `FAULT` (as Task 6 E already did) |
+| Rotation, encoders | `DEGRADED` (as Task 6 E already did) |
+| GNSS, Arm, Science | `DEGRADED` (provisional) |
+| Power | `FAULT` (provisional) |
+
+A device in `DEGRADED` makes the rover `DEGRADED`. Losing the Arm or Science
+module is only `DEGRADED`, so the rover keeps driving ("do not stop the rover
+for every minor issue"). The status only *describes* the rover: this part does
+not change modes or stop anything.
+
+**3. Rover-wide problems stay in the 16-bit fault word.** Systems' answer
+(confirmed): per-device detail lives in each device's health state, which is
+the industry-standard place for it. So the `fault_status` word of
+`TELEM_POWER` (§3.4) is unchanged and no flags are added. The snapshot splits
+it into `warnings` (DEGRADED level, §3.8) and `faults` (FAULT level). The
+snapshot also holds the mode, active command source, command age, E-stop
+(`CLEAR`, `PRESSED`, or `LATCHED` until the operator sends `SAFE`), the
+SAFE/DEGRADED/FAULT status (the same value as `TELEM_SAFETY`), and the age of
+each device's newest good data.
+
+`safetyStatus()` now takes the worse of the fault word's level and the worst
+level any device's state calls for. For the devices the rover has today, that
+gives exactly the same answer as before: every `test_controller` test is
+unchanged. Device states can only change the status once a GNSS, power, Arm or
+Science driver starts reporting, or the Jetson's USB port closes. Tests:
+`tests/cpp/test_health.cpp`.
+
+### 5.7 Command timeout and Jetson loss
+
+Two timers. The command timeout runs from the last **accepted** `CONTROL`
+frame, the Jetson timer from the last **readable** one, accepted or not (§5.8).
+A frame with a bad CRC, bad framing or an invalid field does not reset either.
+A Jetson sending only rejected commands therefore trips the first and not the
+second.
+
+| Stage | After | Firmware does |
+|---|---|---|
+| Command timeout | `COMMAND_TIMEOUT_MS` (300 ms) | Drive and rotation forced to 0, `COMM_TIMEOUT` raised, a moving rover latches `FAULT`. `jetson_link` = `DEGRADED` if no readable frame arrived either |
+| Jetson loss | `JETSON_LINK_TIMEOUT_MS` (500 ms) | `JETSON_LINK_LOST` raised, `jetson_link` = `LOST`, `c2_link` = `NOT_REPORTED` |
+
+When frames return, the old command is not reused: a latched `FAULT` refuses
+motion until the Jetson sends `SAFE` and then requests a motion mode again.
+
+**Why these values.** 300 ms is six 50 ms control periods, so a few late or
+dropped frames do not stop the rover, but a dead Jetson stops it within about
+a third of a second. 500 ms is ten periods, long enough that a short stall
+reads as a stale command rather than a lost Jetson, and matches the Jetson's
+own `LINK_TIMEOUT_S`.
+
+**Measured response (simulator, 10 runs).** Drive output reported 0 a median
+of 307 ms after the last frame (range 305–312 ms). `JETSON_LINK_LOST` reported
+a median of 507 ms after it (range 506–512 ms). Both are within one telemetry
+period of their timeouts. Still to be measured on the real Teensy (Group F).
+
+**C2 loss is separate.** `C2_LINK_LOST` means the base station → Jetson radio
+link is down while the Jetson and Teensy still talk. It stops `TELEOP` but not
+`AUTONOMOUS`. `JETSON_LINK_LOST` means the Teensy's command source is gone, and
+stops every mode. The two are separate bits and are never combined.
+
+**To confirm with Systems (Lance Finke / Hector):** whether Jetson loss should
+go to `FAULT` (current behaviour for a moving rover) or `SAFE`, and whether
+returning from it should need anything beyond the `SAFE` → mode request above.
+
+### 5.8 Command arbitration (Task 6 Group A)
+
+Both producers — the operator's teleop path and the autonomy stack — reach the
+controller as `CONTROL` frames, and **neither writes the motors**. Every frame
+goes through one arbiter (`RoverController::ingestFrame()` → `arbitrate()`),
+which is the only code allowed to replace the **active command**. The drive
+stage only ever sees the active command, after the safety gate:
+
+```
+teleop frame ---\
+                 >-- gate 1 -- gate 2 -- gate 3 (arbiter) --> active command -- gate 4 --> drive stage
+autonomy frame -/
+```
+
+**The gates.** A frame stops at the first gate it fails, and that gives it its
+verdict (`VERDICT_*` in `rover_protocol.h`, `RoverController::lastVerdict()`):
+
+| Gate | Question | Checks | Fails as |
+|---|---|---|---|
+| 1 Integrity | Is it the frame that was sent? | length, CRC-8 (after SLIP framing) | `REJECT_CORRUPT` |
+| 2 Well formed | Is it a command this protocol can mean? | mode 0–2, indicator 0–4, drive/rotate within ±1000 | `REJECT_MALFORMED` |
+| 3 Authority | Is this producer allowed to ask for it? | mode transition (§3.1.7), producer owns the mode (§3.1.5), motion permitted in the mode | `REJECT_MODE_REFUSED`, `REJECT_WRONG_SOURCE`, `REJECT_MODE_CONFLICT` |
+| 4 Safety | Should the rover move at all right now? | STOP latch, E-stop, command watchdog, `FAULT`, mode | applied every loop by `effectiveStop()`, not per frame |
+
+A frame that passes gates 1–3 is `ACCEPTED`. **STOP needs gates 1 and 2
+only.** A frame with `stop = 1`, or `autonomy_abort = 1` while `AUTONOMOUS`, is
+`VERDICT_STOP` from either producer, in any mode. It still has to be intact and
+well formed: a corrupt or out-of-range frame is not a STOP, whatever its stop
+bit says, because nothing else in it can be trusted either.
+
+**What each verdict does.**
+
+| Verdict | Refreshes the command watchdog | Replaces the active command | Also |
+|---|---|---|---|
+| `ACCEPTED` | yes | yes | a neutral one releases the STOP latch |
+| `STOP` | yes | cleared | latches STOP; the frame's mode request is still judged on its own, because STOP is not a mode change (A5) |
+| any `REJECT_*` | **no** | **no** | raises a fault bit; under `INVALID_CMD_STOP`, gates 2–3 also latch STOP |
+
+Only an honoured frame refreshes the watchdog (A3), so a corrupt, malformed or
+unauthorised stream cannot keep a rover moving on a command nobody is
+renewing. And because a rejected frame does not replace the active command, a
+second producer cannot make the outputs flap between two values
+(`the_arbiter_does_not_flap_between_two_producers`).
+
+**Reporting (A2).** `REJECT_CORRUPT` raises `CRC_ERROR`, `REJECT_MALFORMED`
+raises `PROTOCOL_ERROR`, `REJECT_WRONG_SOURCE` raises `CMD_SOURCE`, and
+`REJECT_MODE_REFUSED` / `REJECT_MODE_CONFLICT` raise `MODE_CONFLICT`. The last
+two are held for `REJECT_REPORT_HOLD_MS`. `TELEM_CMD_ECHO.cmd_status` carries
+the gate-3 verdict on the last readable frame (§3.6) and `last_decode` the
+gate-1/2 reason.
+
+**The STOP latch (A4, A5).**
+
+- Set by `VERDICT_STOP`, and at boot.
+- Released only by an `ACCEPTED` neutral frame (`drive_cmd = rotate_cmd = 0`,
+  `stop = 0`) **from the operator** (`from_autonomy = 0`, Systems decision). A
+  motion command never releases it, so neither the next autonomy frame nor an
+  operator letting go of STOP with the stick still pushed can restart the
+  rover. That is the usual machine-stop rule: resetting a stop must not by
+  itself start motion. The autonomy stack cannot release it at all, even a
+  STOP it sent itself; in `AUTONOMOUS` the operator releases it by taking
+  `TELEOP` or `SAFE` at neutral (`only_the_operator_can_release_stop`).
+- Does not change the mode. A rover stopped in `AUTONOMOUS` is still in
+  `AUTONOMOUS`, and mode changes still follow §3.1.7.
+
+**A6 — an invalid command while moving. Decided by Systems: ride out.**
+`INVALID_COMMAND_POLICY` in `rover_config.h`; both settings are tested
+(`an_invalid_command_while_moving_*`):
+
+| Policy | A frame rejected at gate 2 or 3 while the rover is moving |
+|---|---|
+| `INVALID_CMD_RIDE_OUT` *(Systems' choice)* | is dropped; the rover keeps the last accepted command until it is replaced or the watchdog expires (≤ 300 ms) |
+| `INVALID_CMD_STOP` | latches STOP immediately; re-armed like any STOP |
+
+Corrupt frames (gate 1) ride out under either policy: they are line noise, not
+a decision by the sender.
+
+**The rule table (A7).** Each row is one entry of `RULES[]` in
+`tests/cpp/test_controller.cpp` and runs as its own test (`make test-cpp`, the
+lines starting `rule:`). A "moving" state starts with the owner already driving
+at 500; *drive after* is what reaches the drive stage.
+
+| State | Frame | Verdict | Drive after |
+|---|---|---|---|
+| `SAFE` | drive, either producer | `REJECT_MODE_CONFLICT` | 0 |
+| `SAFE` | autonomy asks for `AUTONOMOUS` | `REJECT_MODE_REFUSED` | 0 |
+| `SAFE` | operator hands `AUTONOMOUS` over, neutral | `ACCEPTED` | 0 |
+| `SAFE` | operator asks for `AUTONOMOUS` with motion | `REJECT_WRONG_SOURCE` | 0 |
+| `TELEOP`, moving | teleop drive | `ACCEPTED` | 600 |
+| `TELEOP`, moving | autonomy drive | `REJECT_WRONG_SOURCE` | 500 (operator's) |
+| `TELEOP`, moving | autonomy asks for `AUTONOMOUS` | `REJECT_MODE_REFUSED` | 500 |
+| `AUTONOMOUS`, moving | autonomy drive | `ACCEPTED` | 600 |
+| `AUTONOMOUS`, moving | teleop drive | `REJECT_WRONG_SOURCE` | 500 (autonomy's) |
+| `AUTONOMOUS`, moving | operator takes `TELEOP`, neutral | `ACCEPTED` | 0 |
+| any motion state | STOP, either producer | `STOP` | 0 |
+| `AUTONOMOUS`, moving | abort from the operator | `STOP` | 0 |
+| `TELEOP`, moving | STOP, corrupt | `REJECT_CORRUPT` | 500 |
+| `TELEOP`, moving | STOP with drive out of range | `REJECT_MALFORMED` | 500 |
+| `TELEOP`, moving | drive out of range | `REJECT_MALFORMED` | 500 |
+| `FAULT` | drive | `REJECT_MODE_REFUSED` | 0 |
+| E-stop while driving | drive | `ACCEPTED`, stopped by gate 4 | 0 |
+| E-stop in `SAFE` | drive | `REJECT_MODE_CONFLICT` | 0 |
+| E-stop in `SAFE` | operator enters `TELEOP` and drives | `ACCEPTED`, stopped by gate 4 | 0 |
+
+The E-stop rows are why gate 4 is separate from gate 3: gate 3 judges the
+*request*, and the E-stop is not part of the request.
+
+**Systems decisions** (Lance Finke / Hector, November 2026):
+
+| # | Question | Decision | In the code |
+|---|---|---|---|
+| 1 | A6: stop on one invalid frame, or ride out to the timeout? | Ride out | `INVALID_COMMAND_POLICY = INVALID_CMD_RIDE_OUT` |
+| 2 | STOP vs E-stop? | STOP is software, E-stop is hardware | STOP latch here; E-stop is Group C |
+| 3 | Does STOP latch? | Yes | `stop_latched_` |
+| 4 | Who may release a STOP? | Only the operator | operator neutral frame only |
+| 5 | Must STOP pass gates 1 and 2? | Yes | `a_stop_must_pass_gates_one_and_two` |
+| 6 | May teleop drive in `AUTONOMOUS`? | No: teleop commands execute only in `TELEOP` | `REJECT_WRONG_SOURCE` |
+| 7 | Is an autonomy abort a latched STOP? | Yes | `an_abort_latches_like_a_stop_while_autonomous` |
+| 8 | Refused frames time out to `FAULT`, recovered through `SAFE`? | Accurate | §3.1.7, §5.1 |
+
+On #4, "operator" is read as the human operator (`from_autonomy = 0`), who may
+be a different person from mission to mission. If Systems meant "whoever is in
+control of the current mode", the change is one condition in
+`RoverController::ingestFrame()`.
 
 ## 6. Configuration constants
 
@@ -1447,10 +1851,12 @@ in `rover_protocol.h` beside the structs they describe.
 | Constant | Value | Notes |
 |---|---|---|
 | `CONTROL` rate | 20 Hz | 1 frame per cycle (`CONTROL_RATE_HZ`, Jetson side) |
-| `TELEMETRY` rate | 20 Hz | 6 frames per cycle |
-| `WATCHDOG_TIMEOUT_MS` | 300 | 6× the control period. `DEFAULT_WATCHDOG_TIMEOUT_MS` in C++ |
+| `TELEMETRY` rate | 20 Hz | 7 frames per cycle |
+| `COMMAND_TIMEOUT_MS` | 300 | Motion command goes stale (§5.7). `WATCHDOG_TIMEOUT_MS` / `DEFAULT_WATCHDOG_TIMEOUT_MS` are aliases |
+| `JETSON_LINK_TIMEOUT_MS` | 500 | Jetson declared lost (§5.7) |
 | `TELEMETRY_PERIOD_MS` | 50 | `DEFAULT_TELEMETRY_PERIOD_MS` in C++ |
 | `LINK_DEGRADED_HOLD_MS` | 1000 | How long a gap or CRC error keeps the link `DEGRADED` |
+| `REJECT_REPORT_HOLD_MS` | 1000 | **v0.11.** How long `FAULT_CMD_SOURCE` / `FAULT_MODE_CONFLICT` stay raised after the last rejected frame (C++ only) |
 | `HW_WATCHDOG_MS` | 1000 | Teensy reset if the loop stalls (C++ only) |
 | `LINK_TIMEOUT_S` (Jetson) | 0.5 | Informational only (Python only) |
 | `C2_TIMEOUT_S` (Jetson, `C2Monitor`) | 1.0 | No base-station heartbeat for this long sets `c2_lost`. Longer than the 300 ms command watchdog because a radio drops packets far more often than a cable. Tunable, and the base-station heartbeat rate is not yet defined (Python only) |
@@ -1466,7 +1872,7 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 
 | Constant | Value | Notes |
 |---|---|---|
-| `PROTOCOL_VERSION` | 10 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
+| `PROTOCOL_VERSION` | 12 | Bump when a message's layout or meaning changes. Not sent on the wire; DLC and the CRC are the runtime mismatch signals, plus *which ids arrive* (§2.2) |
 | `SERIAL_BAUD_HZ` | 115200 | Host and firmware must match; ignored by native USB |
 | `CAN_ID_*` | `0x100`, `0x200`–`0x204` | §2.1 |
 | `FRAME_DLC`, `FRAME_PAYLOAD` | 8, 6 | Plus `FRAME_SEQ_OFFSET` 6 and `FRAME_CRC_OFFSET` 7 |
@@ -1477,11 +1883,15 @@ converged, a single radio hiccup would start stopping the rover in `TELEOP`.
 | `UNDERVOLTAGE_CV` | 2000 | 20.00 V, placeholder (C++ only) |
 | `PWM_NEUTRAL_US` | 1500 | Servo/ESC neutral pulse width (§5.4) |
 | `PWM_SPAN_US` | 500 | Full scale either side of neutral, so `CMD_MIN..CMD_MAX` maps onto 1000–2000 µs |
+| `INVALID_COMMAND_POLICY` | `INVALID_CMD_RIDE_OUT` | **Decided by Systems** (Task 6 A6): what an intact-but-invalid frame does to a moving rover. §5.8 (C++ only) |
+| `C2_AUTONOMY_FAULT_POLICY` | `C2_FAULT_HOLD_UNTIL_SAFE` | **v0.10, pending Systems.** Whether the safety status stays `FAULT` after a base-station link lost in `AUTONOMOUS` comes back (§3.8). Reporting only (C++ only) |
+| `GNSS_STALE_MS`, `POWER_STALE_MS`, `ARM_STALE_MS`, `SCIENCE_STALE_MS` | 2000, 500, 500, 500 | **Provisional.** How long the device may go without new data. After that it is `STALE` if it still answers, or `DISCONNECTED` if nothing is heard (§5.6). The Jetson uses `WATCHDOG_TIMEOUT_MS`, and encoders and rotation use `FEEDBACK_STALE_MS`. Reporting only (C++ only) |
+| `GNSS_FITTED`, `POWER_FITTED`, `ARM_FITTED`, `SCIENCE_FITTED` | `false` | Whether the rover has that device yet. If it does and the device never reports, that counts as a problem (§5.6, C++ only) |
 
 ## 7. Demonstration and tests — no hardware required
 
 ```
-make test      # 256 C++ tests + 138 host tests
+make test      # 379 C++ tests + 150 host tests
 make demo      # the Task 3 message-exchange demonstration
 make autonomy  # the Task 4 mock-autonomy mission
 ```
@@ -1608,6 +2018,9 @@ Verified to fail on an injected endianness change.
 
 ## 9. Known placeholders
 
+- **Device health states are not sent to the Jetson yet** (§5.6). That is
+  Task 7 part 6: nine 4-bit states fit in one frame's 6 data bytes. The time
+  limits and levels for GNSS, power, Arm and Science are provisional.
 - **`drive_cmd`/`rotate_cmd` scaling** is unitless ±1000; expect real units
   once the motors are chosen — m/s for drive, and deg/s for rotation, which
   also needs the drivetrain's track width.
@@ -1771,7 +2184,7 @@ Verified to fail on an injected endianness change.
 | `host/autonomy_sim.py` | Jetson | Mock autonomy stack: the Task 4 mission (§7) |
 | `tools/rover_sim.cpp` | dev machine | Simulator: real controller, fake plant |
 | `tools/golden_vectors.cpp` | dev machine | Emits vectors for cross-language pinning |
-| `tests/cpp/`, `tests/host/` | dev machine | 394 tests total |
+| `tests/cpp/`, `tests/host/` | dev machine | 529 tests total |
 
 ### 10.1 Flashing the Teensy 4.1
 

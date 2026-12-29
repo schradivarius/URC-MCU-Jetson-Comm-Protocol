@@ -12,7 +12,7 @@ static void advance(uint32_t ms) { g_now += ms; }
 
 static RoverController freshController(uint32_t start_ms = 0) {
     g_now = start_ms;
-    return RoverController(fakeMillis, 300, 50);
+    return RoverController(fakeMillis, COMMAND_TIMEOUT_MS, 50);
 }
 
 enum Source { SRC_OWNER = -1, SRC_TELEOP = 0, SRC_AUTONOMY = 1 };
@@ -36,9 +36,15 @@ static bool sendFrame(RoverController& ctl, int16_t drive, int16_t rotate,
     return ctl.ingestFrame(CAN_ID_CONTROL, buf, encodeControl(m, buf));
 }
 
+// Switch modes the way the Jetson does: the operator hands the mode over at
+// neutral, then the new owner sends one neutral command.
+// CHANGED: the handover no longer sets STOP. Only the operator can release
+// STOP now (Systems), so a STOP in the handover would trap autonomy.
 static void grantMode(RoverController& ctl, uint8_t mode, bool c2_lost = false) {
-    sendFrame(ctl, 0, 0, mode, true, false, false, INDICATOR_OFF,
+    sendFrame(ctl, 0, 0, mode, false, false, false, INDICATOR_OFF,
               c2_lost, SRC_TELEOP);
+    sendFrame(ctl, 0, 0, mode, false, false, false, INDICATOR_OFF,
+              c2_lost, SRC_OWNER);
 }
 
 static bool sendControl(RoverController& ctl, int16_t drive, int16_t rotate,
@@ -69,6 +75,7 @@ static void boots_stopped_and_safe() {
     CHECK_EQ(ctl.lastControl().mode, MODE_SAFE);
     CHECK_EQ(ctl.activeMode(), MODE_SAFE);
     CHECK_EQ(ctl.jetsonLinkState(), LINK_LOST);
+    CHECK(ctl.faultWord() & FAULT_JETSON_LINK_LOST);
     int16_t d, s; ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 0); CHECK_EQ(s, 0);
 }
@@ -90,7 +97,7 @@ static void watchdog_trips_exactly_at_the_boundary() {
     advance(1);
     CHECK(ctl.watchdogTripped());
     CHECK(ctl.effectiveStop());
-    CHECK_EQ(ctl.jetsonLinkState(), LINK_LOST);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_DEGRADED);
 }
 
 static void watchdog_is_correct_across_millis_wraparound() {
@@ -120,12 +127,22 @@ static void explicit_stop_flag_wins_in_any_mode() {
     }
 }
 
-static void stop_is_releasable_without_a_mode_change() {
+// A4: STOP stays on until a neutral command. A drive command can't turn it off.
+static void stop_latches_until_a_neutral_command() {
     RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
     sendControl(ctl, 500, 0, MODE_TELEOP, true);
     CHECK(ctl.effectiveStop());
-    sendControl(ctl, 500, 0, MODE_TELEOP, false);
-    CHECK(!ctl.effectiveStop());
+    CHECK(sendControl(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK(ctl.stopLatched());
+    int16_t d, s; ctl.commandedOutputs(d, s);
+    CHECK_EQ(d, 0);
+    CHECK(sendControl(ctl, 0, 0, MODE_TELEOP, false));
+    CHECK(!ctl.stopLatched());
+    CHECK(sendControl(ctl, 500, 0, MODE_TELEOP, false));
+    ctl.commandedOutputs(d, s);
+    CHECK_EQ(d, 500);
+    CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
 }
 
 static void disabled_mode_forces_stop_at_full_throttle() {
@@ -431,7 +448,7 @@ static void comm_timeout_in_safe_is_reported_but_is_not_a_fault() {
     advance(DEFAULT_WATCHDOG_TIMEOUT_MS);
     CHECK_EQ(ctl.activeMode(), MODE_SAFE);
     CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
-    CHECK_EQ(ctl.jetsonLinkState(), LINK_LOST);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_DEGRADED);
     CHECK(ctl.effectiveStop());
 }
 
@@ -440,13 +457,13 @@ static void fault_latches_until_safe_is_commanded() {
     sendControl(ctl, 500, 0, MODE_TELEOP, false);
     advance(DEFAULT_WATCHDOG_TIMEOUT_MS);
     CHECK_EQ(ctl.activeMode(), MODE_FAULT);
-    CHECK(sendFrame(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK(!sendFrame(ctl, 500, 0, MODE_TELEOP, false));
     CHECK_EQ(ctl.activeMode(), MODE_FAULT);
     CHECK(ctl.modeRefused());
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
     int16_t d, s; ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 0); CHECK_EQ(s, 0);
-    CHECK(!ctl.watchdogTripped());
+    CHECK(ctl.watchdogTripped());
     CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
 
     CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
@@ -674,11 +691,12 @@ static void telemetry_pacing_is_correct_across_wraparound() {
 
 static void an_autonomy_command_is_refused_while_teleoperated() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 600, 200, MODE_TELEOP, false, false, false,
-                      INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendControl(ctl, 600, 200, MODE_TELEOP, false, false, false,
+                       INDICATOR_OFF, false, SRC_AUTONOMY));
     CHECK_EQ(ctl.lastDecodeResult(), DECODE_OK);
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_WRONG_SOURCE);
     CHECK_EQ(ctl.controlFramesAccepted(), 2u);
-    CHECK(!ctl.watchdogTripped());
+    CHECK_EQ(ctl.framesRefused(), 1u);
     CHECK(!ctl.commandAuthorized());
     CHECK(!ctl.effectiveStop());
     int16_t d, s; ctl.commandedOutputs(d, s);
@@ -689,8 +707,9 @@ static void an_autonomy_command_is_refused_while_teleoperated() {
 
 static void a_teleop_command_is_refused_while_autonomous() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 600, 200, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK(!sendControl(ctl, 600, 200, MODE_AUTONOMOUS, false, false, false,
+                       INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_WRONG_SOURCE);
     CHECK(!ctl.commandAuthorized());
     int16_t d, s; ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 0); CHECK_EQ(s, 0);
@@ -700,8 +719,8 @@ static void a_teleop_command_is_refused_while_autonomous() {
 
 static void the_same_command_is_accepted_once_the_mode_matches() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 600, 200, MODE_TELEOP, false, false, false,
-                      INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendControl(ctl, 600, 200, MODE_TELEOP, false, false, false,
+                       INDICATOR_OFF, false, SRC_AUTONOMY));
     int16_t d, s; ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 0); CHECK_EQ(s, 0);
 
@@ -711,6 +730,10 @@ static void the_same_command_is_accepted_once_the_mode_matches() {
     ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 600); CHECK_EQ(s, 200);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_APPLIED);
+    CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
+    advance(REJECT_REPORT_HOLD_MS);
+    sendControl(ctl, 600, 200, MODE_AUTONOMOUS, false, false, false,
+                INDICATOR_OFF, false, SRC_AUTONOMY);
     CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
 }
 
@@ -756,37 +779,47 @@ static void disabled_mode_has_no_owner_so_neither_source_mismatches() {
     }
 }
 
-static void a_stale_source_mismatch_is_not_reported() {
+// The wrong-sender fault stays on after the timeout it caused, so the operator
+// can see why the rover stopped. It clears after REJECT_REPORT_HOLD_MS.
+static void a_source_mismatch_is_held_then_expires() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK(!sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                       INDICATOR_OFF, false, SRC_TELEOP));
     CHECK(ctl.sourceMismatch());
     CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
 
     advance(400);
     CHECK(ctl.watchdogTripped());
-    CHECK(!ctl.sourceMismatch());
-    CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
+    CHECK(ctl.sourceMismatch());
+    CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
     CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_STOPPED);
+
+    advance(REJECT_REPORT_HOLD_MS);
+    CHECK(!ctl.sourceMismatch());
+    CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
 }
 
-static void an_unauthorised_frame_still_feeds_the_watchdog() {
+// A3: a command from the wrong sender must not reset the timeout.
+// (Before Task 6 it did.)
+static void an_unauthorised_frame_does_not_feed_the_watchdog() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_OFF, false, SRC_TELEOP));
+    grantMode(ctl, MODE_AUTONOMOUS);
     advance(200);
-    CHECK(sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_OFF, false, SRC_TELEOP));
-    advance(200);
-    CHECK(!ctl.watchdogTripped());
-    CHECK_EQ(ctl.jetsonLinkState(), LINK_OK);
+    CHECK(!sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, false, SRC_TELEOP));
+    advance(100);
+    CHECK(!sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK(ctl.watchdogTripped());
+    CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
+    CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
 }
 
 static void an_arrival_claim_from_the_wrong_source_is_ignored() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_ARRIVED, false, SRC_TELEOP));
+    CHECK(!sendControl(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false,
+                       INDICATOR_ARRIVED, false, SRC_TELEOP));
     CHECK_EQ(ctl.indicatorState(), INDICATOR_AUTONOMOUS);
 
     CHECK(sendControl(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false,
@@ -815,8 +848,10 @@ static void a_return_request_outside_autonomous_is_not_active() {
 
 static void a_return_request_from_the_operator_is_honoured() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 0, 0, MODE_AUTONOMOUS, false, false, true,
-                      INDICATOR_OFF, false, SRC_TELEOP));
+    // The command is rejected, but the return request still counts:
+    // URC rule 1.e.xi says the operator is the one who signals the return.
+    CHECK(!sendControl(ctl, 0, 0, MODE_AUTONOMOUS, false, false, true,
+                       INDICATOR_OFF, false, SRC_TELEOP));
     CHECK(!ctl.commandAuthorized());
     CHECK(ctl.returnRequestActive());
 }
@@ -832,6 +867,7 @@ static void a_stale_return_request_is_not_reported() {
 
 static void the_echo_acknowledges_the_sequence_number_it_acted_on() {
     RoverController ctl = freshController();
+    CHECK(sendWithSeq(ctl, 76, 0));
     CHECK(sendWithSeq(ctl, 77, 400));
     TelemetryCmdEcho e = ctl.buildCmdEcho(400, 0);
     CHECK_EQ(e.ack_seq, 77);
@@ -868,8 +904,8 @@ static void the_echo_carries_the_reason_the_last_frame_was_rejected() {
 
 static void the_echo_reports_a_refused_command_as_zero() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 800, 300, MODE_TELEOP, false, false, false,
-                      INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendControl(ctl, 800, 300, MODE_TELEOP, false, false, false,
+                       INDICATOR_OFF, false, SRC_AUTONOMY));
     int16_t d, s; ctl.commandedOutputs(d, s);
     TelemetryCmdEcho e = ctl.buildCmdEcho(d, s);
     CHECK_EQ(e.drive_applied, 0);
@@ -894,39 +930,44 @@ static void outputs_are_nonzero_only_when_permitted_and_authorised() {
                     for (int c2 = 0; c2 <= 1; ++c2) {
                         for (int stale = 0; stale <= 1; ++stale) {
                             RoverController ctl = freshController();
-                            const bool accepted = sendControl(
+                            const bool honoured = sendControl(
                                 ctl, 700, 300, static_cast<uint8_t>(mode),
                                 stop != 0, abort != 0, false, INDICATOR_OFF,
                                 c2 != 0, src ? SRC_AUTONOMY : SRC_TELEOP);
-                            CHECK_EQ(accepted, mode <= 2);
+                            const uint8_t verdict = ctl.lastVerdict();
+                            CHECK_EQ(honoured, verdict == VERDICT_ACCEPTED
+                                               || verdict == VERDICT_STOP);
+                            if (mode > MODE_MAX) {
+                                CHECK_EQ(verdict, VERDICT_REJECT_MALFORMED);
+                            }
                             if (stale) advance(400);
 
                             int16_t d, s;
                             ctl.commandedOutputs(d, s);
-                            const bool permitted = !ctl.effectiveStop();
-                            const bool authorised = ctl.commandAuthorized();
+                            const bool moving = d != 0 || s != 0;
+                            CHECK_EQ(moving,
+                                     ctl.commandStatus() == CMD_STATUS_APPLIED);
 
-                            if (d != 0 || s != 0) {
-                                CHECK(permitted);
-                                CHECK(authorised);
-                                CHECK_EQ(ctl.commandStatus(), CMD_STATUS_APPLIED);
+                            if (moving) {
+                                CHECK(!stale);
+                                CHECK(!stop);
+                                CHECK(!ctl.effectiveStop());
+                                CHECK_EQ(verdict, VERDICT_ACCEPTED);
+                                CHECK(modePermitsMotion(ctl.activeMode()));
+                                CHECK(sourceOwnsMode(src != 0, ctl.activeMode()));
                                 CHECK_EQ(d, 700); CHECK_EQ(s, 300);
                                 moved++;
-                            } else if (!permitted) {
-                                CHECK_EQ(ctl.commandStatus(),
-                                         !accepted        ? CMD_STATUS_NO_COMMAND
-                                         : ctl.modeRefused() ? CMD_STATUS_MODE_REFUSED
-                                                             : CMD_STATUS_STOPPED);
-                                stopped_count++;
-                            } else {
-                                CHECK(!authorised);
-                                CHECK_EQ(ctl.commandStatus(), CMD_STATUS_WRONG_SOURCE);
+                            } else if (verdictIsRejection(verdict)) {
                                 refused++;
+                            } else {
+                                stopped_count++;
                             }
 
-                            const bool bit = (ctl.faultWord() & FAULT_CMD_SOURCE) != 0;
-                            CHECK_EQ(bit, ctl.sourceMismatch());
-                            if (stale) CHECK(!bit);
+                            CHECK_EQ((ctl.faultWord() & FAULT_CMD_SOURCE) != 0,
+                                     ctl.sourceMismatch());
+                            CHECK_EQ((ctl.faultWord() & FAULT_MODE_CONFLICT) != 0,
+                                     ctl.modeConflict());
+                            if (stale) CHECK(ctl.watchdogTripped());
                         }
                     }
                 }
@@ -940,9 +981,10 @@ static void outputs_are_nonzero_only_when_permitted_and_authorised() {
 
 static void a_refused_command_is_not_a_stop() {
     RoverController ctl = freshController();
-    CHECK(sendControl(ctl, 700, 300, MODE_AUTONOMOUS, false, false, false,
-                      INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK(!sendControl(ctl, 700, 300, MODE_AUTONOMOUS, false, false, false,
+                       INDICATOR_OFF, false, SRC_TELEOP));
     CHECK(!ctl.effectiveStop());
+    CHECK(!ctl.stopLatched());
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_WRONG_SOURCE);
 
     CHECK(sendControl(ctl, 700, 300, MODE_AUTONOMOUS, false, false, false,
@@ -953,8 +995,8 @@ static void a_refused_command_is_not_a_stop() {
 
 static void autonomy_cannot_put_itself_in_charge() {
     RoverController ctl = freshController();
-    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
-                    INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, false, SRC_AUTONOMY));
     CHECK_EQ(ctl.activeMode(), MODE_SAFE);
     CHECK(ctl.modeRefused());
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
@@ -962,14 +1004,15 @@ static void autonomy_cannot_put_itself_in_charge() {
     int16_t d, s; ctl.commandedOutputs(d, s);
     CHECK_EQ(d, 0); CHECK_EQ(s, 0);
     CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
-    CHECK(!ctl.watchdogTripped());
+    CHECK(ctl.faultWord() & FAULT_MODE_CONFLICT);
+    CHECK(ctl.watchdogTripped());
 }
 
 static void autonomy_cannot_take_over_from_the_operator() {
     RoverController ctl = freshController();
     sendFrame(ctl, 300, 0, MODE_TELEOP, false);
-    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
-                    INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, false, SRC_AUTONOMY));
     CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
 }
@@ -977,8 +1020,8 @@ static void autonomy_cannot_take_over_from_the_operator() {
 static void a_refused_mode_change_does_not_drive_in_the_old_mode() {
     RoverController ctl = freshController();
     grantMode(ctl, MODE_AUTONOMOUS);
-    CHECK(sendFrame(ctl, 600, 0, MODE_TELEOP, false, false, false,
-                    INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK(!sendFrame(ctl, 600, 0, MODE_TELEOP, false, false, false,
+                     INDICATOR_OFF, false, SRC_AUTONOMY));
     CHECK_EQ(ctl.activeMode(), MODE_AUTONOMOUS);
     CHECK(!ctl.commandAuthorized());
     int16_t d, s; ctl.commandedOutputs(d, s);
@@ -986,11 +1029,14 @@ static void a_refused_mode_change_does_not_drive_in_the_old_mode() {
     CHECK(!ctl.effectiveStop());
 }
 
+// CHANGED: the operator hands over at neutral, without STOP.
 static void the_operator_hands_over_and_autonomy_drives() {
     RoverController ctl = freshController();
-    grantMode(ctl, MODE_AUTONOMOUS);
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false,
+                    INDICATOR_OFF, false, SRC_TELEOP));
     CHECK_EQ(ctl.activeMode(), MODE_AUTONOMOUS);
-    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_STOPPED);
+    CHECK(!ctl.stopLatched());
+    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_APPLIED);
     CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
 
     CHECK(sendFrame(ctl, 600, 100, MODE_AUTONOMOUS, false));
@@ -1081,7 +1127,7 @@ static void safe_is_refused_while_the_fault_is_still_there() {
     sendControl(ctl, 500, 0, MODE_TELEOP, false);
     ctl.updateFaults(FAULT_OVER_CURRENT, CTRL_HEALTH_OK);
 
-    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    CHECK(!sendFrame(ctl, 0, 0, MODE_SAFE, false));
     CHECK_EQ(ctl.activeMode(), MODE_FAULT);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
 
@@ -1326,12 +1372,16 @@ static void the_source_names_the_producer_that_is_driving() {
     CHECK_EQ(ctl.commandSource(), CMD_SOURCE_AUTONOMY);
 }
 
-static void a_refused_source_is_not_an_active_source() {
+// A rejected command changes nothing: the operator keeps driving.
+static void a_refused_source_does_not_displace_the_active_source() {
     RoverController ctl = freshController(1000);
-    sendControl(ctl, 400, 0, MODE_TELEOP, false, false, false, INDICATOR_OFF,
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    sendControl(ctl, 900, 0, MODE_TELEOP, false, false, false, INDICATOR_OFF,
                 false, SRC_AUTONOMY);
     CHECK_EQ(ctl.commandStatus(), CMD_STATUS_WRONG_SOURCE);
-    CHECK_EQ(ctl.commandSource(), CMD_SOURCE_NONE);
+    CHECK_EQ(ctl.commandSource(), CMD_SOURCE_OPERATOR);
+    int16_t d, s; ctl.commandedOutputs(d, s);
+    CHECK_EQ(d, 400);
 }
 
 static void safe_has_no_owner_so_it_has_no_source() {
@@ -1390,6 +1440,395 @@ static void the_feedback_frame_round_trips_on_the_wire() {
     CHECK_EQ(got.rotation_age_ms, sent.rotation_age_ms);
     CHECK_EQ(got.cmd_source, sent.cmd_source);
     CHECK_EQ(got.flags, sent.flags);
+}
+
+// ===========================================================================
+// Task 6 Group A: who is allowed to command the rover.
+// Gate 1 intact -> gate 2 well formed -> gate 3 allowed -> gate 4 safe to move.
+// STOP only needs gates 1 and 2.
+// ===========================================================================
+
+static bool sendCorrupt(RoverController& ctl, int16_t drive, uint8_t mode,
+                        bool stop, Source src = SRC_OWNER) {
+    ControlMsg m;
+    m.drive_cmd = drive; m.rotate_cmd = 0; m.mode = mode;
+    m.stop = stop; m.autonomy_abort = false; m.return_request = false;
+    m.c2_lost = false; m.from_autonomy = sourceBit(src, mode);
+    m.indicator_request = INDICATOR_OFF; m.seq = ++g_seq;
+    uint8_t buf[8] = {0};
+    encodeControl(m, buf);
+    buf[FRAME_CRC_OFFSET] ^= 0x5A;
+    return ctl.ingestFrame(CAN_ID_CONTROL, buf, FRAME_DLC);
+}
+
+static int16_t outputDrive(const RoverController& ctl) {
+    int16_t d, s;
+    ctl.commandedOutputs(d, s);
+    return d;
+}
+
+// A1: with one arbiter, a second sender can't make the motors flicker.
+// (Before Task 6 this went 400, 0, 400, 0 ...)
+static void the_arbiter_does_not_flap_between_two_producers() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    for (int i = 0; i < 6; ++i) {
+        advance(25);
+        CHECK(!sendFrame(ctl, 900, 0, MODE_TELEOP, false, false, false,
+                         INDICATOR_OFF, false, SRC_AUTONOMY));
+        CHECK_EQ(outputDrive(ctl), 400);
+        advance(25);
+        CHECK(sendFrame(ctl, 400, 0, MODE_TELEOP, false));
+        CHECK_EQ(outputDrive(ctl), 400);
+    }
+    CHECK(!ctl.watchdogTripped());
+    CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
+}
+
+// A2: a command can be readable and still be wrong.
+static void motion_in_safe_is_a_mode_conflict() {
+    RoverController ctl = freshController();
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    CHECK(!sendFrame(ctl, 600, 0, MODE_SAFE, false));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_MODE_CONFLICT);
+    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_CONFLICT);
+    CHECK(ctl.faultWord() & FAULT_MODE_CONFLICT);
+    CHECK_EQ(outputDrive(ctl), 0);
+}
+
+static void an_invalid_command_does_not_replace_the_active_command() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 100, MODE_TELEOP, false);
+    CHECK(!sendFrame(ctl, CMD_MAX + 1, 0, MODE_TELEOP, false));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_MALFORMED);
+    int16_t d, s; ctl.commandedOutputs(d, s);
+    CHECK_EQ(d, 400); CHECK_EQ(s, 100);
+    CHECK(ctl.faultWord() & FAULT_PROTOCOL_ERROR);
+}
+
+// A3: only an accepted command (or a STOP) resets the timeout.
+static void a_refused_mode_change_does_not_feed_the_watchdog() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    advance(200);
+    CHECK(!sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, false, SRC_AUTONOMY));
+    advance(100);
+    CHECK(ctl.watchdogTripped());
+    CHECK_EQ(ctl.activeMode(), MODE_FAULT);
+}
+
+static void a_motion_command_in_safe_does_not_feed_the_watchdog() {
+    RoverController ctl = freshController();
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    advance(200);
+    CHECK(!sendFrame(ctl, 600, 0, MODE_SAFE, false));
+    advance(100);
+    CHECK(ctl.watchdogTripped());
+}
+
+static void a_stop_feeds_the_watchdog() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    for (int i = 0; i < 4; ++i) {
+        advance(200);
+        CHECK(sendFrame(ctl, 0, 0, MODE_TELEOP, true));
+    }
+    CHECK(!ctl.watchdogTripped());
+    CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
+    CHECK(ctl.effectiveStop());
+}
+
+static void a_jetson_sending_only_refused_frames_is_alive_but_stale() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    for (int i = 0; i < 8; ++i) {
+        advance(50);
+        sendFrame(ctl, 400, 0, MODE_TELEOP, false, false, false,
+                  INDICATOR_OFF, false, SRC_AUTONOMY);
+    }
+    CHECK(ctl.watchdogTripped());
+    CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_OK);
+    CHECK_EQ(ctl.deviceHealth(DEVICE_JETSON), HEALTH_HEALTHY);
+    CHECK(!(ctl.faultWord() & FAULT_JETSON_LINK_LOST));
+    advance(COMMAND_TIMEOUT_MS);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_DEGRADED);
+    advance(JETSON_LINK_TIMEOUT_MS - COMMAND_TIMEOUT_MS);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_LOST);
+}
+
+static void entering_safe_clears_the_refusal_reports() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+    sendFrame(ctl, 600, 0, MODE_TELEOP, false, false, false, INDICATOR_OFF,
+              false, SRC_AUTONOMY);
+    sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false, false, false, INDICATOR_OFF,
+              false, SRC_AUTONOMY);
+    CHECK(ctl.faultWord() & FAULT_CMD_SOURCE);
+    CHECK(ctl.faultWord() & FAULT_MODE_CONFLICT);
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    CHECK(!(ctl.faultWord() & FAULT_CMD_SOURCE));
+    CHECK(!(ctl.faultWord() & FAULT_MODE_CONFLICT));
+}
+
+// A4: STOP wins right away, and autonomy's next drive command can't undo it.
+static void stop_is_not_overridden_by_the_next_autonomy_command() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false);
+    CHECK_EQ(outputDrive(ctl), 600);
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, true, false, false,
+                    INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK_EQ(outputDrive(ctl), 0);
+    for (int i = 0; i < 5; ++i) {
+        advance(50);
+        CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false));
+        CHECK_EQ(outputDrive(ctl), 0);
+        CHECK_EQ(ctl.commandStatus(), CMD_STATUS_STOPPED);
+    }
+}
+
+static void the_rover_boots_with_stop_latched() {
+    RoverController ctl = freshController();
+    CHECK(ctl.stopLatched());
+    CHECK(sendFrame(ctl, 600, 0, MODE_TELEOP, false));
+    CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
+    CHECK_EQ(outputDrive(ctl), 0);
+    CHECK(sendFrame(ctl, 0, 0, MODE_TELEOP, false));
+    CHECK(sendFrame(ctl, 600, 0, MODE_TELEOP, false));
+    CHECK_EQ(outputDrive(ctl), 600);
+}
+
+// CHANGED: after an abort, autonomy can't restart itself. The operator
+// releases it, here by taking TELEOP at neutral.
+static void an_abort_latches_like_a_stop_while_autonomous() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false);
+    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, true));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_STOP);
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false));
+    CHECK(ctl.stopLatched());
+    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false));
+    CHECK_EQ(outputDrive(ctl), 0);
+
+    CHECK(sendFrame(ctl, 0, 0, MODE_TELEOP, false));
+    CHECK(!ctl.stopLatched());
+    CHECK(sendFrame(ctl, 400, 0, MODE_TELEOP, false));
+    CHECK_EQ(outputDrive(ctl), 400);
+}
+
+// NEW (Systems): only the operator can release STOP, no matter who sent it.
+static void only_the_operator_can_release_stop() {
+    // In SAFE, autonomy's neutral commands are accepted but don't release it.
+    RoverController ctl = freshController();
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, true, false, false, INDICATOR_OFF,
+                    false, SRC_AUTONOMY));
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false, false, false, INDICATOR_OFF,
+                    false, SRC_AUTONOMY));
+    CHECK(ctl.stopLatched());
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false, false, false, INDICATOR_OFF,
+                    false, SRC_TELEOP));
+    CHECK(!ctl.stopLatched());
+
+    // In AUTONOMOUS, autonomy can't release even its own STOP. The operator
+    // takes TELEOP (which releases it), then hands AUTONOMOUS back.
+    sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false);
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, true));
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false));
+    CHECK(ctl.stopLatched());
+    grantMode(ctl, MODE_TELEOP);
+    CHECK(!ctl.stopLatched());
+    grantMode(ctl, MODE_AUTONOMOUS);
+    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false));
+    CHECK_EQ(outputDrive(ctl), 600);
+}
+
+// NEW: why the Jetson must hand over WITHOUT STOP now. A handover with STOP
+// set latches the operator's STOP, and autonomy can't release it.
+static void a_handover_with_stop_set_keeps_autonomy_stopped() {
+    RoverController ctl = freshController();
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, true, false, false,
+                    INDICATOR_OFF, false, SRC_TELEOP));
+    CHECK(sendFrame(ctl, 0, 0, MODE_AUTONOMOUS, false));
+    CHECK(sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false));
+    CHECK(ctl.stopLatched());
+    CHECK_EQ(outputDrive(ctl), 0);
+    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_STOPPED);
+}
+
+// STOP skips gate 3 but must pass gates 1 and 2. A damaged or invalid
+// frame is ignored, even if its stop bit is set.
+static void a_stop_must_pass_gates_one_and_two() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 400, 0, MODE_TELEOP, false);
+
+    CHECK(!sendCorrupt(ctl, 0, MODE_TELEOP, true));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_CORRUPT);
+    CHECK(!ctl.stopLatched());
+    CHECK_EQ(outputDrive(ctl), 400);
+
+    CHECK(!sendFrame(ctl, CMD_MAX + 1, 0, MODE_TELEOP, true));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_MALFORMED);
+    CHECK(!ctl.stopLatched());
+    CHECK_EQ(outputDrive(ctl), 400);
+
+    CHECK(sendFrame(ctl, 900, 0, MODE_TELEOP, true, false, false,
+                    INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_STOP);
+    CHECK_EQ(outputDrive(ctl), 0);
+}
+
+// A5: STOP stops the rover but does not change its mode.
+static void stop_is_not_a_mode_change() {
+    const uint8_t modes[] = {MODE_TELEOP, MODE_AUTONOMOUS};
+    for (uint8_t mode : modes) {
+        RoverController ctl = freshController();
+        sendControl(ctl, 500, 0, mode, false);
+        CHECK(sendFrame(ctl, 500, 0, mode, true));
+        CHECK_EQ(ctl.activeMode(), mode);
+        CHECK(ctl.effectiveStop());
+    }
+}
+
+static void a_stop_frame_still_obeys_the_mode_rules() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 600, 0, MODE_AUTONOMOUS, false);
+    CHECK(sendFrame(ctl, 0, 0, MODE_TELEOP, true, false, false,
+                    INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK_EQ(ctl.lastVerdict(), VERDICT_STOP);
+    CHECK_EQ(ctl.activeMode(), MODE_AUTONOMOUS);
+    CHECK(ctl.effectiveStop());
+}
+
+// A6 (Systems chose RIDE_OUT): a bad command arrives while the rover is moving.
+static void an_invalid_command_while_moving_rides_out_to_the_timeout() {
+    RoverController ctl = freshController();
+    CHECK_EQ(ctl.invalidCommandPolicy(), INVALID_CMD_RIDE_OUT);
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    CHECK_EQ(outputDrive(ctl), 500);
+
+    CHECK(!sendFrame(ctl, CMD_MAX + 1, 0, MODE_TELEOP, false));
+    CHECK(ctl.faultWord() & FAULT_PROTOCOL_ERROR);
+    CHECK_EQ(outputDrive(ctl), 500);
+
+    advance(DEFAULT_WATCHDOG_TIMEOUT_MS - 1);
+    CHECK_EQ(outputDrive(ctl), 500);
+    advance(1);
+    CHECK_EQ(outputDrive(ctl), 0);
+    CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
+}
+
+static void an_invalid_command_while_moving_stops_under_the_stop_policy() {
+    g_now = 0;
+    RoverController ctl(fakeMillis, 300, 50, INVALID_CMD_STOP);
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    CHECK_EQ(outputDrive(ctl), 500);
+
+    CHECK(!sendFrame(ctl, CMD_MAX + 1, 0, MODE_TELEOP, false));
+    CHECK(ctl.stopLatched());
+    CHECK_EQ(outputDrive(ctl), 0);
+    CHECK_EQ(ctl.activeMode(), MODE_TELEOP);
+
+    CHECK(sendFrame(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK_EQ(outputDrive(ctl), 0);
+    CHECK(sendFrame(ctl, 0, 0, MODE_TELEOP, false));
+    CHECK(sendFrame(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK_EQ(outputDrive(ctl), 500);
+}
+
+static void a_wrong_source_frame_stops_under_the_stop_policy() {
+    g_now = 0;
+    RoverController ctl(fakeMillis, 300, 50, INVALID_CMD_STOP);
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    CHECK(!sendFrame(ctl, 900, 0, MODE_TELEOP, false, false, false,
+                     INDICATOR_OFF, false, SRC_AUTONOMY));
+    CHECK_EQ(outputDrive(ctl), 0);
+}
+
+static void a_corrupt_frame_rides_out_under_either_policy() {
+    const uint8_t policies[] = {INVALID_CMD_RIDE_OUT, INVALID_CMD_STOP};
+    for (uint8_t policy : policies) {
+        g_now = 0;
+        RoverController ctl(fakeMillis, 300, 50, policy);
+        sendControl(ctl, 500, 0, MODE_TELEOP, false);
+        CHECK(!sendCorrupt(ctl, 500, MODE_TELEOP, false));
+        CHECK_EQ(ctl.lastVerdict(), VERDICT_REJECT_CORRUPT);
+        CHECK_EQ(outputDrive(ctl), 500);
+    }
+}
+
+// A7: the rule table. Each row is one rule and runs as its own test.
+struct RuleRow {
+    const char* name;           // printed in the test output
+    uint8_t     state;          // starting mode; TELEOP/AUTONOMOUS = already driving at 500
+    bool        estop;          // turn the E-stop on first?
+    Source      src;            // who sends the test command
+    uint8_t     frame_mode;     // mode the command asks for
+    int16_t     drive;          // drive value in the command
+    bool        stop;           // STOP bit set?
+    bool        abort;          // abort bit set?
+    bool        corrupt;        // damage the CRC?
+    uint8_t     expect_verdict; // the decision we expect
+    int16_t     expect_drive;   // what the motors get after; 500 = rejected, old command kept
+};
+
+static const RuleRow RULES[] = {
+    // name                                        state            estop  src           frame mode       drive  stop   abort  corrupt verdict                        drive
+    {"rule: SAFE + drive",                         MODE_SAFE,       false, SRC_TELEOP,   MODE_SAFE,       600,   false, false, false,  VERDICT_REJECT_MODE_CONFLICT,  0},
+    {"rule: SAFE + autonomy drive",                MODE_SAFE,       false, SRC_AUTONOMY, MODE_SAFE,       600,   false, false, false,  VERDICT_REJECT_MODE_CONFLICT,  0},
+    {"rule: SAFE + autonomy grants itself AUTO",   MODE_SAFE,       false, SRC_AUTONOMY, MODE_AUTONOMOUS, 600,   false, false, false,  VERDICT_REJECT_MODE_REFUSED,   0},
+    {"rule: SAFE + operator hands over AUTO",      MODE_SAFE,       false, SRC_TELEOP,   MODE_AUTONOMOUS, 0,     false, false, false,  VERDICT_ACCEPTED,              0},
+    {"rule: SAFE + operator drives in AUTO",       MODE_SAFE,       false, SRC_TELEOP,   MODE_AUTONOMOUS, 600,   false, false, false,  VERDICT_REJECT_WRONG_SOURCE,   0},
+    {"rule: TELEOP + teleop drive",                MODE_TELEOP,     false, SRC_TELEOP,   MODE_TELEOP,     600,   false, false, false,  VERDICT_ACCEPTED,              600},
+    {"rule: TELEOP + autonomy drive",              MODE_TELEOP,     false, SRC_AUTONOMY, MODE_TELEOP,     600,   false, false, false,  VERDICT_REJECT_WRONG_SOURCE,   500},
+    {"rule: TELEOP + autonomy takes AUTO",         MODE_TELEOP,     false, SRC_AUTONOMY, MODE_AUTONOMOUS, 600,   false, false, false,  VERDICT_REJECT_MODE_REFUSED,   500},
+    {"rule: AUTONOMOUS + autonomy drive",          MODE_AUTONOMOUS, false, SRC_AUTONOMY, MODE_AUTONOMOUS, 600,   false, false, false,  VERDICT_ACCEPTED,              600},
+    {"rule: AUTONOMOUS + teleop drive",            MODE_AUTONOMOUS, false, SRC_TELEOP,   MODE_AUTONOMOUS, 600,   false, false, false,  VERDICT_REJECT_WRONG_SOURCE,   500},
+    {"rule: AUTONOMOUS + operator takes TELEOP",   MODE_AUTONOMOUS, false, SRC_TELEOP,   MODE_TELEOP,     0,     false, false, false,  VERDICT_ACCEPTED,              0},
+    {"rule: TELEOP + STOP (operator)",             MODE_TELEOP,     false, SRC_TELEOP,   MODE_TELEOP,     600,   true,  false, false,  VERDICT_STOP,                  0},
+    {"rule: TELEOP + STOP (autonomy)",             MODE_TELEOP,     false, SRC_AUTONOMY, MODE_TELEOP,     600,   true,  false, false,  VERDICT_STOP,                  0},
+    {"rule: AUTONOMOUS + STOP (autonomy)",         MODE_AUTONOMOUS, false, SRC_AUTONOMY, MODE_AUTONOMOUS, 600,   true,  false, false,  VERDICT_STOP,                  0},
+    {"rule: AUTONOMOUS + STOP (operator)",         MODE_AUTONOMOUS, false, SRC_TELEOP,   MODE_AUTONOMOUS, 600,   true,  false, false,  VERDICT_STOP,                  0},
+    {"rule: AUTONOMOUS + abort (operator)",        MODE_AUTONOMOUS, false, SRC_TELEOP,   MODE_AUTONOMOUS, 600,   false, true,  false,  VERDICT_STOP,                  0},
+    {"rule: TELEOP + STOP, corrupt",               MODE_TELEOP,     false, SRC_TELEOP,   MODE_TELEOP,     0,     true,  false, true,   VERDICT_REJECT_CORRUPT,        500},
+    {"rule: TELEOP + STOP, out of range",          MODE_TELEOP,     false, SRC_TELEOP,   MODE_TELEOP,     5000,  true,  false, false,  VERDICT_REJECT_MALFORMED,      500},
+    {"rule: TELEOP + drive out of range",          MODE_TELEOP,     false, SRC_TELEOP,   MODE_TELEOP,     5000,  false, false, false,  VERDICT_REJECT_MALFORMED,      500},
+    {"rule: FAULT + drive",                        MODE_FAULT,      false, SRC_TELEOP,   MODE_TELEOP,     600,   false, false, false,  VERDICT_REJECT_MODE_REFUSED,   0},
+    {"rule: E-stop while driving + drive",         MODE_TELEOP,     true,  SRC_TELEOP,   MODE_TELEOP,     600,   false, false, false,  VERDICT_ACCEPTED,              0},
+    {"rule: E-stop in SAFE + drive",               MODE_SAFE,       true,  SRC_TELEOP,   MODE_SAFE,       600,   false, false, false,  VERDICT_REJECT_MODE_CONFLICT,  0},
+    {"rule: E-stop in SAFE + enter TELEOP, drive", MODE_SAFE,       true,  SRC_TELEOP,   MODE_TELEOP,     600,   false, false, false,  VERDICT_ACCEPTED,              0},
+};
+
+static void setUpRuleState(RoverController& ctl, uint8_t state) {
+    sendFrame(ctl, 0, 0, MODE_SAFE, false);
+    if (state == MODE_TELEOP || state == MODE_AUTONOMOUS) {
+        grantMode(ctl, state);
+        sendFrame(ctl, 500, 0, state, false);
+    } else if (state == MODE_FAULT) {
+        grantMode(ctl, MODE_TELEOP);
+        sendFrame(ctl, 500, 0, MODE_TELEOP, false);
+        advance(DEFAULT_WATCHDOG_TIMEOUT_MS);
+    }
+}
+
+static void runRuleTable() {
+    for (const RuleRow& row : RULES) {
+        testing::beginTest(row.name);
+        RoverController ctl = freshController();
+        setUpRuleState(ctl, row.state);
+        if (row.estop) ctl.updateEstop(true);
+
+        if (row.corrupt) {
+            sendCorrupt(ctl, row.drive, row.frame_mode, row.stop, row.src);
+        } else {
+            sendFrame(ctl, row.drive, 0, row.frame_mode, row.stop, row.abort,
+                      false, INDICATOR_OFF, false, row.src);
+        }
+        CHECK_EQ(ctl.lastVerdict(), row.expect_verdict);
+        CHECK_EQ(outputDrive(ctl), row.expect_drive);
+        if (row.expect_drive != 0) CHECK(!ctl.effectiveStop());
+        testing::endTest();
+    }
 }
 
 static void an_estop_forces_a_stop_at_full_throttle() {
@@ -1525,6 +1964,56 @@ static void a_second_estop_after_recovery_latches_again() {
     CHECK_EQ(ctl.activeMode(), MODE_ESTOP);
 }
 
+static void the_command_from_before_an_estop_never_comes_back() {
+    RoverController ctl = freshController(1000);
+    sendControl(ctl, 600, 0, MODE_TELEOP, false);
+    ctl.updateEstop(true);
+    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_STOPPED);
+    ctl.updateEstop(false);
+
+    sendFrame(ctl, 0, 0, MODE_SAFE, false);
+    CHECK(!ctl.estopLatched());
+    CHECK_EQ(ctl.getCommandedDrive(), 0);
+    sendFrame(ctl, 0, 0, MODE_TELEOP, false);
+    CHECK_EQ(ctl.getCommandedDrive(), 0);
+    sendFrame(ctl, 450, 0, MODE_TELEOP, false);
+    CHECK_EQ(ctl.getCommandedDrive(), 450);
+}
+
+static void a_rejected_safe_frame_does_not_clear_the_estop_latch() {
+    RoverController ctl = freshController(1000);
+    ctl.updateEstop(true);
+    ctl.updateEstop(false);
+    CHECK(!sendFrame(ctl, 600, 0, MODE_SAFE, false));
+    CHECK(ctl.estopLatched());
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    CHECK(!ctl.estopLatched());
+}
+
+static void a_c2_loss_on_a_rejected_frame_is_still_held() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_AUTONOMOUS, false);
+    CHECK(!sendFrame(ctl, 600, 0, MODE_AUTONOMOUS, false, false, false,
+                     INDICATOR_OFF, true, SRC_TELEOP));
+    sendFrame(ctl, 500, 0, MODE_AUTONOMOUS, false);
+    CHECK(ctl.faultHeld());
+    CHECK_EQ(ctl.getCommandedDrive(), 500);
+    sendFrame(ctl, 0, 0, MODE_SAFE, false);
+    CHECK(!ctl.faultHeld());
+}
+
+static void the_safety_frame_shows_stop_until_it_is_released() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    CHECK(!(ctl.buildSafety().flags & SAFETY_FLAG_STOP));
+    sendFrame(ctl, 0, 0, MODE_TELEOP, true);
+    sendFrame(ctl, 500, 0, MODE_TELEOP, false);
+    CHECK_EQ(ctl.getCommandedDrive(), 0);
+    CHECK(ctl.buildSafety().flags & SAFETY_FLAG_STOP);
+    sendFrame(ctl, 0, 0, MODE_TELEOP, false);
+    CHECK(!(ctl.buildSafety().flags & SAFETY_FLAG_STOP));
+}
+
 static void a_rover_that_boots_estopped_stays_stopped() {
     RoverController ctl = freshController(1000);
     ctl.updateEstop(true);
@@ -1536,6 +2025,318 @@ static void a_rover_that_boots_estopped_stays_stopped() {
     int16_t drive = -1, rotate = -1;
     ctl.commandedOutputs(drive, rotate);
     CHECK_EQ(drive, static_cast<int16_t>(0));
+}
+
+// ===========================================================================
+// NEW (Task 6 E1): the safety status rule table. Each row sets the rover up,
+// then checks safetyStatus(). One row per line of the agreed sorting list.
+// ===========================================================================
+
+static void allHealthy(RoverController& ctl) {
+    ctl.updateFaults(0, CTRL_HEALTH_OK);
+    freshFeedback(ctl);
+}
+
+static void inSafe(RoverController& ctl) {
+    sendFrame(ctl, 0, 0, MODE_SAFE, false);
+    allHealthy(ctl);
+}
+
+static void driving(RoverController& ctl, uint8_t mode) {
+    sendControl(ctl, 500, 0, mode, false);
+    allHealthy(ctl);
+}
+
+static void loseC2(RoverController& ctl, uint8_t mode) {
+    sendFrame(ctl, modePermitsMotion(mode) ? 500 : 0, 0, mode, false, false,
+              false, INDICATOR_OFF, /*c2_lost=*/true);
+}
+
+static void sendDamagedFrame(RoverController& ctl) {
+    ControlMsg m;
+    m.drive_cmd = 0; m.rotate_cmd = 0; m.mode = MODE_SAFE;
+    m.stop = false; m.autonomy_abort = false; m.return_request = false;
+    m.c2_lost = false; m.from_autonomy = false;
+    m.indicator_request = INDICATOR_OFF; m.seq = ++g_seq;
+    uint8_t buf[8] = {0};
+    encodeControl(m, buf);
+    buf[0] ^= 0xFF;
+    ctl.ingestFrame(CAN_ID_CONTROL, buf, FRAME_DLC);
+}
+
+struct StatusRow {
+    const char* name;            // printed in the test output
+    void      (*setup)(RoverController&);
+    uint16_t    sensor_faults;   // bits the sensors report, as given to buildPower()
+    uint16_t    extra_faults;    // e.g. FIRMWARE_FAULT after a watchdog reset
+    uint8_t     expect;          // the status we expect
+};
+
+static const StatusRow STATUS_RULES[] = {
+    // Nothing wrong
+    {"status: nothing wrong, in SAFE", inSafe, 0, 0, SAFETY_STATUS_SAFE},
+    {"status: nothing wrong, driving in TELEOP",
+     [](RoverController& c) { driving(c, MODE_TELEOP); }, 0, 0, SAFETY_STATUS_SAFE},
+    {"status: nothing wrong, driving in AUTONOMOUS",
+     [](RoverController& c) { driving(c, MODE_AUTONOMOUS); }, 0, 0, SAFETY_STATUS_SAFE},
+
+    // FAULT
+    {"status: no Jetson yet, just after power-on", allHealthy, 0, 0, SAFETY_STATUS_FAULT},
+    {"status: Jetson goes silent in SAFE",
+     [](RoverController& c) { inSafe(c); advance(300); allHealthy(c); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: Jetson goes silent while driving",
+     [](RoverController& c) { driving(c, MODE_TELEOP); advance(300); allHealthy(c); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: base-station link lost in TELEOP",
+     [](RoverController& c) { driving(c, MODE_TELEOP); loseC2(c, MODE_TELEOP); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: base-station link lost in AUTONOMOUS",
+     [](RoverController& c) { driving(c, MODE_AUTONOMOUS); loseC2(c, MODE_AUTONOMOUS); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: base-station link lost in SAFE",
+     [](RoverController& c) { loseC2(c, MODE_SAFE); allHealthy(c); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: motor current too high while driving",
+     [](RoverController& c) { driving(c, MODE_TELEOP);
+                              c.updateFaults(FAULT_OVER_CURRENT, CTRL_HEALTH_OK); },
+     FAULT_OVER_CURRENT, 0, SAFETY_STATUS_FAULT},
+    {"status: motor current too high in SAFE",
+     [](RoverController& c) { inSafe(c); c.updateFaults(FAULT_OVER_CURRENT, CTRL_HEALTH_OK); },
+     FAULT_OVER_CURRENT, 0, SAFETY_STATUS_FAULT},
+    {"status: motor output reports a fault",
+     [](RoverController& c) { inSafe(c); c.updateFaults(0, CTRL_HEALTH_FAULT); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: E-stop pressed",
+     [](RoverController& c) { driving(c, MODE_TELEOP); c.updateEstop(true); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: E-stop released, not cleared by SAFE yet",
+     [](RoverController& c) { driving(c, MODE_TELEOP); c.updateEstop(true);
+                              c.updateEstop(false); },
+     0, 0, SAFETY_STATUS_FAULT},
+    {"status: still FAULT after the cause cleared",
+     [](RoverController& c) { driving(c, MODE_TELEOP); advance(300);
+                              sendFrame(c, 500, 0, MODE_TELEOP, false); allHealthy(c); },
+     0, 0, SAFETY_STATUS_FAULT},
+
+    // DEGRADED
+    {"status: sensor data stopped updating",
+     [](RoverController& c) { inSafe(c); advance(FEEDBACK_STALE_MS); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+    {"status: impossible rotation reading",
+     [](RoverController& c) { inSafe(c); c.updateFeedback(g_now, true, g_now, false); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+    {"status: battery voltage low", inSafe, FAULT_UNDERVOLTAGE, 0, SAFETY_STATUS_DEGRADED},
+    {"status: restarted after a watchdog reset", inSafe, 0, FAULT_FIRMWARE_FAULT,
+     SAFETY_STATUS_DEGRADED},
+    {"status: a damaged frame was rejected",
+     [](RoverController& c) { inSafe(c); sendDamagedFrame(c); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+    {"status: a command from the wrong sender",
+     [](RoverController& c) { driving(c, MODE_TELEOP);
+                              sendFrame(c, 500, 0, MODE_TELEOP, false, false, false,
+                                        INDICATOR_OFF, false, SRC_AUTONOMY); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+    {"status: messages from the Jetson went missing",
+     [](RoverController& c) { sendWithSeq(c, 10, 0); sendWithSeq(c, 20, 0); allHealthy(c); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+    {"status: motor output saturating",
+     [](RoverController& c) { inSafe(c); c.updateFaults(0, CTRL_HEALTH_DEGRADED); },
+     0, 0, SAFETY_STATUS_DEGRADED},
+
+    // When several things are wrong, the worst wins
+    {"status: worst wins, stale data and over-current",
+     [](RoverController& c) { inSafe(c); c.updateFaults(FAULT_OVER_CURRENT, CTRL_HEALTH_OK);
+                              advance(FEEDBACK_STALE_MS); },
+     FAULT_OVER_CURRENT, 0, SAFETY_STATUS_FAULT},
+};
+
+static void runStatusTable() {
+    for (const StatusRow& row : STATUS_RULES) {
+        testing::beginTest(row.name);
+        RoverController ctl = freshController();
+        row.setup(ctl);
+        CHECK_EQ(ctl.safetyStatus(row.sensor_faults, row.extra_faults), row.expect);
+        CHECK_EQ(ctl.buildSafety(row.sensor_faults, row.extra_faults).status, row.expect);
+        testing::endTest();
+    }
+}
+
+// E1: DEGRADED clears by itself once the problem is gone.
+static void a_degraded_status_clears_by_itself() {
+    RoverController ctl = freshController();
+    inSafe(ctl);
+    ctl.updateFeedback(g_now, true, g_now, false);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_DEGRADED);
+    freshFeedback(ctl);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_SAFE);
+}
+
+// E1: a FAULT while driving stays until the operator commands SAFE.
+static void a_fault_while_driving_stays_until_safe() {
+    RoverController ctl = freshController();
+    driving(ctl, MODE_TELEOP);
+    advance(DEFAULT_WATCHDOG_TIMEOUT_MS);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    sendFrame(ctl, 500, 0, MODE_TELEOP, false);
+    allHealthy(ctl);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    inSafe(ctl);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_SAFE);
+}
+
+// E1: already in SAFE, a FAULT clears when the problem does.
+static void a_fault_in_safe_clears_when_the_problem_does() {
+    RoverController ctl = freshController();
+    inSafe(ctl);
+    advance(DEFAULT_WATCHDOG_TIMEOUT_MS);
+    allHealthy(ctl);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    inSafe(ctl);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_SAFE);
+}
+
+// Follow-up 2, default policy (Systems' answer as given): kept until SAFE.
+static void a_c2_fault_in_autonomy_is_held_until_safe() {
+    RoverController ctl = freshController();
+    driving(ctl, MODE_AUTONOMOUS);
+    loseC2(ctl, MODE_AUTONOMOUS);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    CHECK(!(ctl.buildSafety().flags & SAFETY_FLAG_FAULT_HELD));
+
+    sendFrame(ctl, 500, 0, MODE_AUTONOMOUS, false);
+    CHECK_EQ(ctl.c2LinkState(), LINK_OK);
+    CHECK(ctl.faultHeld());
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    CHECK(ctl.buildSafety().flags & SAFETY_FLAG_FAULT_HELD);
+
+    inSafe(ctl);
+    CHECK(!ctl.faultHeld());
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_SAFE);
+}
+
+// Follow-up 2, the other policy: FAULT only while the link is down.
+static void a_c2_fault_in_autonomy_can_clear_with_the_link() {
+    RoverController ctl = freshController();
+    ctl.setC2AutonomyFaultPolicy(C2_FAULT_CLEAR_WITH_LINK);
+    driving(ctl, MODE_AUTONOMOUS);
+    loseC2(ctl, MODE_AUTONOMOUS);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    sendFrame(ctl, 500, 0, MODE_AUTONOMOUS, false);
+    CHECK(!ctl.faultHeld());
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_SAFE);
+    CHECK(!(ctl.buildSafety().flags & SAFETY_FLAG_FAULT_HELD));
+}
+
+// E only reports: a FAULT status never stops a rover the other rules let drive.
+static void the_status_does_not_change_what_the_rover_does() {
+    RoverController ctl = freshController();
+    driving(ctl, MODE_AUTONOMOUS);
+    loseC2(ctl, MODE_AUTONOMOUS);
+    CHECK_EQ(ctl.safetyStatus(), SAFETY_STATUS_FAULT);
+    CHECK(!ctl.effectiveStop());
+    int16_t d, s; ctl.commandedOutputs(d, s);
+    CHECK_EQ(d, 500);
+}
+
+// E2: the frame reports STOP, E-stop and the Jetson's age.
+static void the_safety_frame_carries_what_the_accessors_say() {
+    RoverController ctl = freshController();
+    TelemetrySafety m = ctl.buildSafety();
+    CHECK_EQ(m.jetson_age_ms, CMD_AGE_UNKNOWN);
+    CHECK(m.flags & SAFETY_FLAG_STOP);
+
+    driving(ctl, MODE_TELEOP);
+    advance(120);
+    m = ctl.buildSafety();
+    CHECK_EQ(ctl.jetsonAgeMs(), 120);
+    CHECK_EQ(m.jetson_age_ms, 120);
+    CHECK(!(m.flags & SAFETY_FLAG_STOP));
+
+    sendFrame(ctl, 500, 0, MODE_TELEOP, true);
+    CHECK(ctl.buildSafety().flags & SAFETY_FLAG_STOP);
+
+    ctl.updateEstop(true);
+    m = ctl.buildSafety();
+    CHECK(m.flags & SAFETY_FLAG_ESTOP_ACTIVE);
+    CHECK(m.flags & SAFETY_FLAG_ESTOP_LATCHED);
+    ctl.updateEstop(false);
+    m = ctl.buildSafety();
+    CHECK(!(m.flags & SAFETY_FLAG_ESTOP_ACTIVE));
+    CHECK(m.flags & SAFETY_FLAG_ESTOP_LATCHED);
+    CHECK_EQ(m.status, SAFETY_STATUS_FAULT);
+}
+
+// E2: the status uses the same fault bits as the POWER frame's fault word.
+static void the_status_and_the_fault_word_agree() {
+    RoverController ctl = freshController();
+    inSafe(ctl);
+    CHECK(ctl.buildPower(0, 2400, FAULT_UNDERVOLTAGE).fault_status & FAULT_UNDERVOLTAGE);
+    CHECK_EQ(ctl.buildSafety(FAULT_UNDERVOLTAGE).status, SAFETY_STATUS_DEGRADED);
+    CHECK_EQ(ctl.buildSafety().status, SAFETY_STATUS_SAFE);
+}
+
+static void command_timeout_zeroes_drive_and_rotation() {
+    const uint8_t modes[] = {MODE_TELEOP, MODE_AUTONOMOUS};
+    for (uint8_t mode : modes) {
+        RoverController ctl = freshController();
+        sendControl(ctl, 600, 250, mode, false);
+        advance(COMMAND_TIMEOUT_MS - 1);
+        CHECK_EQ(ctl.getCommandedDrive(), 600);
+        advance(1);
+        int16_t d, s; ctl.commandedOutputs(d, s);
+        CHECK_EQ(d, 0); CHECK_EQ(s, 0);
+        CHECK(ctl.faultWord() & FAULT_COMM_TIMEOUT);
+        CHECK(!(ctl.faultWord() & FAULT_JETSON_LINK_LOST));
+        CHECK_EQ(ctl.activeMode(), MODE_FAULT);
+        CHECK(ctl.buildDriveR(0).cmd_age_ms >= COMMAND_TIMEOUT_MS);
+        CHECK_EQ(ctl.commandSource(), CMD_SOURCE_NONE);
+    }
+}
+
+static void jetson_loss_is_declared_after_its_own_timeout() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    advance(COMMAND_TIMEOUT_MS);
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_DEGRADED);
+    CHECK(!ctl.jetsonLinkLost());
+    advance(JETSON_LINK_TIMEOUT_MS - COMMAND_TIMEOUT_MS - 1);
+    CHECK(!ctl.jetsonLinkLost());
+    advance(1);
+    CHECK(ctl.jetsonLinkLost());
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_LOST);
+    CHECK(ctl.faultWord() & FAULT_JETSON_LINK_LOST);
+    CHECK_EQ(ctl.activeMode(), MODE_FAULT);
+    CHECK_EQ(ctl.buildState().jetson_link, LINK_LOST);
+}
+
+static void jetson_motion_is_refused_after_loss_until_safe() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_TELEOP, false);
+    advance(JETSON_LINK_TIMEOUT_MS);
+    CHECK(!sendFrame(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_OK);
+    CHECK_EQ(ctl.getCommandedDrive(), 0);
+    CHECK_EQ(ctl.commandStatus(), CMD_STATUS_MODE_REFUSED);
+
+    CHECK(sendFrame(ctl, 0, 0, MODE_SAFE, false));
+    CHECK(sendFrame(ctl, 500, 0, MODE_TELEOP, false));
+    CHECK_EQ(ctl.getCommandedDrive(), 500);
+}
+
+static void jetson_loss_and_c2_loss_are_reported_separately() {
+    RoverController ctl = freshController();
+    sendControl(ctl, 500, 0, MODE_AUTONOMOUS, false, false, false,
+                INDICATOR_AUTONOMOUS, true);
+    CHECK(ctl.faultWord() & FAULT_C2_LINK_LOST);
+    CHECK(!(ctl.faultWord() & FAULT_JETSON_LINK_LOST));
+    CHECK_EQ(ctl.jetsonLinkState(), LINK_OK);
+    CHECK_EQ(ctl.getCommandedDrive(), 500);
+
+    advance(JETSON_LINK_TIMEOUT_MS);
+    CHECK(ctl.faultWord() & FAULT_JETSON_LINK_LOST);
+    CHECK(!(ctl.faultWord() & FAULT_C2_LINK_LOST));
+    CHECK_EQ(ctl.c2LinkState(), LINK_NOT_REPORTED);
 }
 
 int main() {
@@ -1550,12 +2351,16 @@ int main() {
     RUN_TEST(an_operator_safe_command_clears_the_latch_and_restores_motion);
     RUN_TEST(a_second_estop_after_recovery_latches_again);
     RUN_TEST(a_rover_that_boots_estopped_stays_stopped);
+    RUN_TEST(the_command_from_before_an_estop_never_comes_back);
+    RUN_TEST(a_rejected_safe_frame_does_not_clear_the_estop_latch);
+    RUN_TEST(a_c2_loss_on_a_rejected_frame_is_still_held);
+    RUN_TEST(the_safety_frame_shows_stop_until_it_is_released);
     RUN_TEST(boots_stopped_and_safe);
     RUN_TEST(valid_control_releases_the_stop);
     RUN_TEST(watchdog_trips_exactly_at_the_boundary);
     RUN_TEST(watchdog_is_correct_across_millis_wraparound);
     RUN_TEST(explicit_stop_flag_wins_in_any_mode);
-    RUN_TEST(stop_is_releasable_without_a_mode_change);
+    RUN_TEST(stop_latches_until_a_neutral_command);
     RUN_TEST(disabled_mode_forces_stop_at_full_throttle);
     RUN_TEST(undefined_mode_never_permits_motion);
     RUN_TEST(autonomy_abort_stops_an_autonomous_rover);
@@ -1609,8 +2414,8 @@ int main() {
     RUN_TEST(a_stop_from_the_wrong_source_still_stops_the_rover);
     RUN_TEST(an_abort_from_the_wrong_source_still_stops_the_rover);
     RUN_TEST(disabled_mode_has_no_owner_so_neither_source_mismatches);
-    RUN_TEST(a_stale_source_mismatch_is_not_reported);
-    RUN_TEST(an_unauthorised_frame_still_feeds_the_watchdog);
+    RUN_TEST(a_source_mismatch_is_held_then_expires);
+    RUN_TEST(an_unauthorised_frame_does_not_feed_the_watchdog);
     RUN_TEST(an_arrival_claim_from_the_wrong_source_is_ignored);
     RUN_TEST(a_return_request_is_reported_but_changes_no_behaviour);
     RUN_TEST(a_return_request_outside_autonomous_is_not_active);
@@ -1651,10 +2456,44 @@ int main() {
     RUN_TEST(stale_feedback_does_not_stop_the_rover);
     RUN_TEST(the_source_is_none_before_anybody_has_spoken);
     RUN_TEST(the_source_names_the_producer_that_is_driving);
-    RUN_TEST(a_refused_source_is_not_an_active_source);
+    RUN_TEST(a_refused_source_does_not_displace_the_active_source);
     RUN_TEST(safe_has_no_owner_so_it_has_no_source);
     RUN_TEST(a_stale_source_is_not_reported);
     RUN_TEST(the_feedback_frame_carries_what_the_accessors_say);
     RUN_TEST(the_feedback_frame_round_trips_on_the_wire);
+    RUN_TEST(the_arbiter_does_not_flap_between_two_producers);
+    RUN_TEST(motion_in_safe_is_a_mode_conflict);
+    RUN_TEST(an_invalid_command_does_not_replace_the_active_command);
+    RUN_TEST(a_refused_mode_change_does_not_feed_the_watchdog);
+    RUN_TEST(a_motion_command_in_safe_does_not_feed_the_watchdog);
+    RUN_TEST(a_stop_feeds_the_watchdog);
+    RUN_TEST(a_jetson_sending_only_refused_frames_is_alive_but_stale);
+    RUN_TEST(entering_safe_clears_the_refusal_reports);
+    RUN_TEST(stop_is_not_overridden_by_the_next_autonomy_command);
+    RUN_TEST(the_rover_boots_with_stop_latched);
+    RUN_TEST(an_abort_latches_like_a_stop_while_autonomous);
+    RUN_TEST(only_the_operator_can_release_stop);
+    RUN_TEST(a_handover_with_stop_set_keeps_autonomy_stopped);
+    RUN_TEST(a_stop_must_pass_gates_one_and_two);
+    RUN_TEST(stop_is_not_a_mode_change);
+    RUN_TEST(a_stop_frame_still_obeys_the_mode_rules);
+    RUN_TEST(an_invalid_command_while_moving_rides_out_to_the_timeout);
+    RUN_TEST(an_invalid_command_while_moving_stops_under_the_stop_policy);
+    RUN_TEST(a_wrong_source_frame_stops_under_the_stop_policy);
+    RUN_TEST(a_corrupt_frame_rides_out_under_either_policy);
+    runRuleTable();
+    RUN_TEST(a_degraded_status_clears_by_itself);
+    RUN_TEST(a_fault_while_driving_stays_until_safe);
+    RUN_TEST(a_fault_in_safe_clears_when_the_problem_does);
+    RUN_TEST(a_c2_fault_in_autonomy_is_held_until_safe);
+    RUN_TEST(a_c2_fault_in_autonomy_can_clear_with_the_link);
+    RUN_TEST(the_status_does_not_change_what_the_rover_does);
+    RUN_TEST(the_safety_frame_carries_what_the_accessors_say);
+    RUN_TEST(the_status_and_the_fault_word_agree);
+    runStatusTable();
+    RUN_TEST(command_timeout_zeroes_drive_and_rotation);
+    RUN_TEST(jetson_loss_is_declared_after_its_own_timeout);
+    RUN_TEST(jetson_motion_is_refused_after_loss_until_safe);
+    RUN_TEST(jetson_loss_and_c2_loss_are_reported_separately);
     return testing::summary("test_controller");
 }

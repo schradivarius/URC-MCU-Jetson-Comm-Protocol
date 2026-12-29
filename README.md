@@ -18,7 +18,7 @@ autonomy and teleop commands are refused in each other's modes.
 
 | | |
 |---|---|
-| Protocol, safety logic, firmware | Implemented, **394 tests** passing |
+| Protocol, safety logic, firmware | Implemented, **529 tests** passing |
 | Cross-language codec | Pinned byte-for-byte, plus every validation predicate |
 | Autonomy → drive-stage loop (Task 4) | Closed and verified end to end (`make autonomy`) |
 | **Validated on real hardware** | **Not yet — see [Known gaps](#known-gaps)** |
@@ -35,7 +35,7 @@ than mocking them, so there is no dependency to manage.
 git clone https://github.com/schradivarius/URC-MCU-Jetson-Comm-Protocol.git
 cd URC-MCU-Jetson-Comm-Protocol
 
-make test      # 256 C++ tests + 138 host tests
+make test      # 379 C++ tests + 150 host tests
 make demo      # no-hardware message-exchange demonstration (Task 3)
 make autonomy  # mock autonomy stack driving the firmware (Task 4)
 ```
@@ -54,6 +54,7 @@ firmware/                    C++ — runs on the Teensy 4.1
   src/rover_config.h           every protocol + timing constant ─┐
   src/rover_protocol.*         message definitions + codec       │
   src/rover_controller.*       command/safety state machine      │ pure C++,
+  src/rover_health.*           health snapshot + device states   │
   src/rover_drive.*            drive mix + pulse-width output    │ no Arduino
   src/rover_drive_sim.*        simulated drivetrain (lags)       │
   src/rover_encoder.*          simulated wheel encoders          │
@@ -76,7 +77,7 @@ tools/
   rover_sim.cpp                simulator: REAL controller + drive stage, fake plant
   golden_vectors.cpp           emits vectors for cross-language pinning
 
-tests/cpp/                   231 tests — firmware core
+tests/cpp/                   379 tests — firmware core
 tests/host/                  135 tests — config sync, golden vectors, integration,
                                         the autonomy mission, feedback failures
 ```
